@@ -1140,6 +1140,7 @@ async function handleComments(method, url, request, env, body) {
 
 const SUBMISSIONS_MAX_LINES = 200;
 const SUBMISSIONS_MAX_LINK = 2000;
+const SUBMISSIONS_MIN_BYTES = 2 * 1024 * 1024 * 1024;
 const SUBMISSIONS_RATE_WINDOW_MS = 60 * 60 * 1000;
 const SUBMISSIONS_RATE_MAX = 1000;
 const SUBMISSION_CATALOG_INDEX = new WeakMap();
@@ -1265,6 +1266,7 @@ function parseSubmissionLink(value, explicitCode, knownKeys) {
   let fingerprint = '';
   let text = '';
   let kind = '';
+  let size = null;
   if (/^ed2k:\/\//i.test(link)) {
     const parts = link.split('|');
     if (
@@ -1280,6 +1282,7 @@ function parseSubmissionLink(value, explicitCode, knownKeys) {
     fingerprint = 'ed2k:' + String(parts[4]).toLowerCase();
     text = parts[2];
     kind = 'ed2k';
+    size = Number(parts[3]);
   } else if (/^magnet:\?/i.test(link)) {
     let params;
     try {
@@ -1294,6 +1297,8 @@ function parseSubmissionLink(value, explicitCode, knownKeys) {
     fingerprint = 'magnet:' + hex;
     text = params.get('dn') || '';
     kind = 'magnet';
+    const xl = Number(params.get('xl'));
+    if (Number.isFinite(xl) && xl > 0) size = Math.floor(xl);
   } else {
     return null;
   }
@@ -1302,7 +1307,7 @@ function parseSubmissionLink(value, explicitCode, knownKeys) {
   if (explicitRaw && !explicit) return null;
   const code = explicit || pickSubmissionCode(text, knownKeys);
   if (!code) return null;
-  return { link, code, codeKey: submissionCodeKey(code), fingerprint, kind };
+  return { link, code, codeKey: submissionCodeKey(code), fingerprint, kind, size };
 }
 
 function submissionCatalogIndex(catalog) {
@@ -1425,6 +1430,7 @@ async function handleSubmissions(method, url, request, env, body) {
   const knownKeys = catalogIndex ? catalogIndex.codeKeys : null;
 
   const unrecognized = [];
+  const tooSmall = [];
   const ids = [];
   const seen = new Map();
   const createdRecords = [];
@@ -1453,6 +1459,10 @@ async function handleSubmissions(method, url, request, env, body) {
     const parsed = parseSubmissionLink(display, explicit, knownKeys);
     if (!parsed) {
       reject();
+      continue;
+    }
+    if (parsed.size != null && parsed.size < SUBMISSIONS_MIN_BYTES) {
+      tooSmall.push(str(display, 500));
       continue;
     }
 
@@ -1557,7 +1567,7 @@ async function handleSubmissions(method, url, request, env, body) {
 
   return {
     status: 200,
-    data: { approved: 0, queued, known, unrecognized, ids },
+    data: { approved: 0, queued, known, unrecognized, too_small: tooSmall, ids },
   };
 }
 
@@ -2789,12 +2799,19 @@ async function revokeOtherSessions(env, user, keepSid) {
 
 function contributionOf(user, today) {
   const c = (user && user.contribution) || {};
+  const score = Number(c.score) || 0;
+  const level = quotaTierForScore(score);
+  const storedFloor = Math.max(1, Math.min(6, Math.floor(Number(c.levelFloor) || 0)));
   return {
-    score: Number(c.score) || 0,
+    score,
+    level,
+    levelFloor: Math.max(level, storedFloor),
     submissions: Number(c.submissions) || 0,
     feedback: Number(c.feedback) || 0,
     approvedSubmissions: Number(c.approvedSubmissions) || 0,
     acceptedFeedback: Number(c.acceptedFeedback) || 0,
+    submissionDownloads: Number(c.submissionDownloads) || 0,
+    submissionDownloadPoints: Number(c.submissionDownloadPoints) || 0,
     checkins: Number(c.checkins) || 0,
     checkedInToday: c.lastCheckin === today,
   };
@@ -2821,6 +2838,7 @@ function authPayload(user) {
     userId: user.uid,
     email: user.email || '',
     displayName: user.displayName || '',
+    blocked: !!user.blocked,
     hasSyncCode: !!user.hasSyncCode,
     recoveryRotatedAt: Number(user.recoveryRotatedAt) || 0,
     contribution: contributionOf(user, new Date().toISOString().slice(0, 10)),
@@ -3406,6 +3424,7 @@ async function handleAuth(method, url, request, env, body, ctx) {
         userId: user.uid,
         email: user.email || '',
         displayName: user.displayName || '',
+        blocked: !!user.blocked,
         hasSyncCode: !!user.hasSyncCode,
         recoveryRotatedAt: Number(user.recoveryRotatedAt) || 0,
         sessions,
