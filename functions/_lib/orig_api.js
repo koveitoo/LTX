@@ -2024,6 +2024,8 @@ const LIST_EDIT_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 const LIST_SCORE_MIN_ITEMS = 10;
 const LIST_SCORE_BASE = 2;
 const LIST_SCORE_LIKE = 0.5;
+const LIST_SCORE_MAX_LISTS = 15;
+const LIST_SCORE_DAILY_LISTS = 2;
 
 function randChars(alphabet, len) {
   const bytes = crypto.getRandomValues(new Uint8Array(len));
@@ -2195,6 +2197,38 @@ function listScoreTarget(rec) {
   return Math.round((LIST_SCORE_BASE + likes * LIST_SCORE_LIKE) * 10) / 10;
 }
 
+// A user may have at most 15 reward-scoring public lists, with at most two new
+// lists entering the program per UTC+8 day.  Once a list has entered the
+// program its slot is kept even if the list is hidden or deleted, so a slot
+// cannot be recycled to collect the base award more than 15 times.  Lists
+// that qualified before this cap existed stay in the program.
+function listRewardAllowed(user, rec, qualifies) {
+  if (!user.listReward || typeof user.listReward !== 'object' || Array.isArray(user.listReward)) {
+    user.listReward = {};
+  }
+  const reward = user.listReward;
+  if (!reward.lists || typeof reward.lists !== 'object' || Array.isArray(reward.lists)) reward.lists = {};
+  if (typeof reward.day !== 'string') reward.day = '';
+  reward.dayCount = Math.max(0, Math.floor(Number(reward.dayCount) || 0));
+  if (reward.lists[rec.id]) return true;
+  if (rec.rewardVersion === 2 && (Number(rec.rewardTotal) || 0) > 0) {
+    reward.lists[rec.id] = { at: Number(rec.createdAt) || 0, day: 'legacy' };
+    return true;
+  }
+  if (!qualifies) return false;
+  const today = commentScoreDay(Date.now());
+  if (reward.day !== today) {
+    reward.day = today;
+    reward.dayCount = 0;
+  }
+  if (Object.keys(reward.lists).length >= LIST_SCORE_MAX_LISTS || reward.dayCount >= LIST_SCORE_DAILY_LISTS) {
+    return false;
+  }
+  reward.lists[rec.id] = { at: Date.now(), day: today };
+  reward.dayCount += 1;
+  return true;
+}
+
 // Bring a list's contribution award in line with its current visibility,
 // item count and unique likes.  The list stores the amount already settled in
 // rewardTotal so every reward/deduction is applied at most once.
@@ -2219,7 +2253,12 @@ async function reconcileListScore(env, rec, opts) {
     }
     prior = 0;
   }
-  const target = opts && opts.deleted ? 0 : listScoreTarget(rec);
+  const qualifies = !(opts && opts.deleted) &&
+    rec.visibility === 'public' &&
+    Array.isArray(rec.items) &&
+    rec.items.length >= LIST_SCORE_MIN_ITEMS;
+  const allowed = listRewardAllowed(user, rec, qualifies);
+  const target = opts && opts.deleted ? 0 : (allowed ? listScoreTarget(rec) : 0);
   delta = Math.round((delta + target - prior) * 10) / 10;
   if (delta) {
     const score = Number(user.contribution.score) || 0;
