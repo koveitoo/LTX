@@ -846,6 +846,13 @@ function newFeedbackRecordId() {
   return Date.now() * 1000 + n;
 }
 
+const COMMENT_DAILY_SCORE_MAX = 5;
+
+async function commentBodyScoreKey(text) {
+  const normalized = String(text || '').trim().replace(/\s+/g, ' ');
+  return sha256b64(normalized);
+}
+
 async function claimCommentScoreSlot(env, item) {
   const KV = env && env.LTX_KV;
   if (!KV || !item || !item.authorUid || !item.code) return false;
@@ -853,9 +860,12 @@ async function claimCommentScoreSlot(env, item) {
   let ledger = await KV.get(key, 'json');
   if (!ledger || typeof ledger !== 'object') ledger = {};
   if (!ledger.works || typeof ledger.works !== 'object') ledger.works = {};
+  if (!ledger.texts || typeof ledger.texts !== 'object') ledger.texts = {};
+  const textKey = await commentBodyScoreKey(item.body);
   if (ledger.works[item.code] === item.id) return true;
-  if (ledger.works[item.code] || (Number(ledger.count) || 0) >= 10) return false;
+  if (ledger.works[item.code] || (Number(ledger.count) || 0) >= COMMENT_DAILY_SCORE_MAX || ledger.texts[textKey]) return false;
   ledger.works[item.code] = item.id;
+  ledger.texts[textKey] = item.id;
   ledger.count = (Number(ledger.count) || 0) + 1;
   await kvPut(KV, key, JSON.stringify(ledger));
   return true;
@@ -868,8 +878,12 @@ async function releaseCommentScoreSlot(env, item) {
   const ledger = await KV.get(key, 'json');
   if (!ledger || !ledger.works || ledger.works[item.code] !== item.id) return;
   delete ledger.works[item.code];
+  if (ledger.texts && typeof ledger.texts === 'object') {
+    const textKey = await commentBodyScoreKey(item.body);
+    if (ledger.texts[textKey] === item.id) delete ledger.texts[textKey];
+  }
   ledger.count = Math.max(0, (Number(ledger.count) || 0) - 1);
-  if (!ledger.count && !Object.keys(ledger.works).length) await KV.delete(key);
+  if (!ledger.count && !Object.keys(ledger.works).length && !(ledger.texts && Object.keys(ledger.texts).length)) await KV.delete(key);
   else await kvPut(KV, key, JSON.stringify(ledger));
 }
 
@@ -1066,6 +1080,33 @@ async function handleComments(method, url, request, env, body) {
     item.likes = liked.length;
     await kvPut(KV, fullKey, JSON.stringify(item));
     return { status: 200, data: { id: item.id, likes: item.likes, liked: commentHasLiked(liked, client, accountUid) } };
+  }
+  if (url.pathname === '/api/comments/remove' && method === 'POST') {
+    const b = body || {};
+    const id = String(b.id == null ? '' : b.id).trim();
+    const client = str(b.client, 128) || 'anon';
+    if (!/^[0-9]{1,20}$/.test(id)) return { status: 400, data: { error: '评论 ID 无效', reason: 'id' } };
+    if (!KV) return { status: 404, data: { error: '评论不存在或已删除', reason: 'gone' } };
+    const idxKey = 'idx:comment:' + id;
+    const fullKey = await KV.get(idxKey);
+    if (!fullKey) return { status: 404, data: { error: '评论不存在或已删除', reason: 'gone' } };
+    const item = await KV.get(fullKey, 'json');
+    if (!item) return { status: 404, data: { error: '评论不存在或已删除', reason: 'gone' } };
+    const authorUid = String(item.authorUid || '');
+    const ownByAccount = !!(accountUid && authorUid && authorUid === accountUid);
+    const ownByClient = !!(!authorUid && item.client && item.client === client);
+    if (!ownByAccount && !ownByClient) {
+      return { status: 403, data: { error: '只能删除自己的评论', reason: 'forbidden' } };
+    }
+    if (authorUid) {
+      const scored = normalizeCommentLikers(item.scoredLikers);
+      const base = item.baseScored ? 1 : 0;
+      if (base || scored.length) await adjustCommentAuthorScore(env, authorUid, -(base + scored.length * 0.5));
+      await releaseCommentScoreSlot(env, item);
+    }
+    await KV.delete(fullKey);
+    await KV.delete(idxKey);
+    return { status: 200, data: { ok: true, deleted: true, id: item.id } };
   }
   if (url.pathname === '/api/comments/delete' && method === 'POST') {
     const b = body || {};
