@@ -3,7 +3,8 @@ name: 自动更新 Jasna-LTX 数据
 on:
   # 只同步 LTX 资源：使用 liqman/ltx-catalogue 的每日全量快照做增量更新。
   # 01:09 UTC 主采集排在 liqman 每日快照（通常 00:20–00:50 UTC）之后，
-  # 07:09 UTC 作为当日兜底。每个北京时间自然日最多自动提交一次数据，
+  # 07:09 UTC 作为当日兜底。每个北京时间自然日最多自动提交一次数据
+  # （liqman/镜像/Nyaa/元数据与官方封面补全共用同一次提交），
   # 避免频繁触发 Cloudflare 构建；新增条目必须有下载链接，并按资源指纹去重。
   schedule:
     - cron: '9 1,7 * * *'
@@ -92,6 +93,11 @@ jobs:
       - name: 补全多资源列表（resources）
         run: python scripts/normalize_resources.py
 
+      - name: 补全缺失的官方干净封面（仅既有作品，仅填空白映射）
+        continue-on-error: true
+        timeout-minutes: 6
+        run: python scripts/fetch_covers.py --missing
+
       - name: 压缩目录数据
         run: python -c "import gzip; raw=open('data/movies.json','rb').read(); open('data/movies.json.gz','wb').write(gzip.compress(raw,9))"
 
@@ -116,7 +122,7 @@ jobs:
       - name: 检查是否有变更
         id: verify
         run: |
-          git add data/movies.json data/movies.json.gz data/chunks data/movies-manifest.json data/code-index.json data/catalog.json data/mirror-sources-state.json data/javdb-gap-cache.json data/javbus-gap-cache.json data/javtrailers-gap-cache.json data/javguru-gap-cache.json data/subtitle-checked.json data/nyaa-ltx-cache.json rss.xml
+          git add data/movies.json data/movies.json.gz data/chunks data/movies-manifest.json data/code-index.json data/catalog.json data/mirror-sources-state.json data/javdb-gap-cache.json data/javbus-gap-cache.json data/javtrailers-gap-cache.json data/javguru-gap-cache.json data/subtitle-checked.json data/nyaa-ltx-cache.json data/jb-cover-map.json data/cover-seeds.json rss.xml
           if git diff --cached --quiet; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "没有需要更新的 LTX 数据"

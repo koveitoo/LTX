@@ -1,10 +1,9 @@
 name: 自动补全缺失封面
 
 on:
+  # 定时运行已并入每日数据同步工作流（共用每日一次自动提交/部署）；
+  # 这里只保留手动触发，避免额外触发 Cloudflare 构建。
   workflow_dispatch: {}
-  schedule:
-    # 每天 19:23 UTC（北京时间次日 03:23）尝试补齐尚无干净封面的条目
-    - cron: '23 19 * * *'
 
 permissions:
   contents: write
