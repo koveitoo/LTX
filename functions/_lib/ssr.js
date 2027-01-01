@@ -133,6 +133,14 @@ function absoluteImage(origin, value) {
   return s;
 }
 
+function imageMimeType(value) {
+  const s = String(value || '').toLowerCase();
+  if (/\.webp(?:[?#]|$)/.test(s)) return 'image/webp';
+  if (/\.jpe?g(?:[?#]|$)/.test(s)) return 'image/jpeg';
+  if (/\.gif(?:[?#]|$)/.test(s)) return 'image/gif';
+  return 'image/png';
+}
+
 export function jsonForScript(obj) {
   return JSON.stringify(obj)
     .replace(/</g, '\\u003c')
@@ -184,7 +192,7 @@ function head(opts) {
 <meta property="og:locale:alternate" content="ja_JP">
 <meta property="og:locale:alternate" content="ko_KR">
 <meta property="og:image" content="${esc(ogImage)}">
-<meta property="og:image:type" content="image/png">
+    <meta property="og:image:type" content="${esc(imageMimeType(ogImage))}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Jasna-LTX 资源库">
