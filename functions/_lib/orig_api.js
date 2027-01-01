@@ -300,6 +300,12 @@ export async function claimResources(request, env, body) {
   if (claimUser && claimUser.uid && newlyClaimed.length) {
     await recordClaimHistory(env, claimUser.uid, newlyClaimed, qstate.day);
   }
+  try {
+    await recordClaimSubmissionDownloads(request, env, results, claimUser, Date.now());
+  } catch (_) {
+    // Download attribution is a bonus; it must never prevent delivering a
+    // successfully paid link.
+  }
   const quota = quotaPublic(
     Object.assign({}, qstate, {
       codes: nextClaimed,
@@ -1292,6 +1298,9 @@ const SUBMISSIONS_MIN_BYTES = 2 * 1024 * 1024 * 1024;
 const SUBMISSIONS_RATE_WINDOW_MS = 60 * 60 * 1000;
 const SUBMISSIONS_RATE_MAX = 1000;
 const SUBMISSION_CATALOG_INDEX = new WeakMap();
+const SUBMISSION_DOWNLOAD_DAILY_CAP = 20;
+const SUBMISSION_DOWNLOAD_MONTHLY_CAP = 600;
+const SUBMISSION_DOWNLOAD_OWNER_BUCKETS = 8;
 
 // Mirrors the original submit dialog's code normalisation (uf in the frontend
 // bundle): Unicode dashes, full-width spaces, compact `SSIS001` / `SSIS 001`
@@ -1490,6 +1499,174 @@ async function submissionHashHex(text) {
   let out = '';
   for (let i = 0; i < digest.length; i++) out += digest[i].toString(16).padStart(2, '0');
   return out;
+}
+
+function roundSubmissionPoints(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+// Points for the Nth distinct downloader of one admitted resource.  The
+// brackets exactly follow the original frontend's scoring rule:
+//   1-10 => 0.5, 11-50 => 0.25, 51-400 => 0.1, after 400 => 0 (cap 50).
+function submissionDownloadPointsForSlot(slot) {
+  const n = Number(slot) || 0;
+  if (n <= 10) return 0.5;
+  if (n <= 50) return 0.25;
+  if (n <= 400) return 0.1;
+  return 0;
+}
+
+function submissionDownloadOwnerBucket(fpHash) {
+  const n = parseInt(String(fpHash || '').slice(0, 2), 16);
+  return (Number.isFinite(n) ? n : 0) % SUBMISSION_DOWNLOAD_OWNER_BUCKETS;
+}
+
+async function addSubmissionDownloadOwner(env, record) {
+  const KV = env && env.LTX_KV;
+  if (!KV || !record || !record.authorUid) return;
+  const fingerprint = submissionFingerprint(record.link);
+  if (!fingerprint) return;
+  const fpHash = await submissionHashHex(fingerprint);
+  const bucketIndex = submissionDownloadOwnerBucket(fpHash);
+  const key = 'dlowner:' + bucketIndex;
+  let bucket = null;
+  try { bucket = await KV.get(key, 'json'); } catch (_) {}
+  if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) bucket = {};
+  bucket[fpHash] = {
+    uid: String(record.authorUid),
+    code: String(record.code || ''),
+    recordId: String(record.id == null ? '' : record.id),
+    updatedAt: Date.now(),
+  };
+  await kvPut(KV, key, JSON.stringify(bucket));
+}
+
+function settleSubmissionDownloadPending(user, nowMs = Date.now()) {
+  const c = user && user.contribution;
+  if (!c || typeof c !== 'object') return { changed: false, awarded: 0 };
+  const pending = c.downloadPending;
+  if (!pending || typeof pending !== 'object') return { changed: false, awarded: 0 };
+  const today = quotaDayInfo(nowMs).day;
+  const months = c.downloadMonths && typeof c.downloadMonths === 'object'
+    ? c.downloadMonths
+    : {};
+  let changed = false;
+  let awarded = 0;
+  for (const day of Object.keys(pending).sort()) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day >= today) continue;
+    const raw = Math.max(0, Number(pending[day]) || 0);
+    const month = day.slice(0, 7);
+    const used = Math.max(0, Number(months[month]) || 0);
+    const dayAward = Math.min(SUBMISSION_DOWNLOAD_DAILY_CAP, raw);
+    const remaining = Math.max(0, SUBMISSION_DOWNLOAD_MONTHLY_CAP - used);
+    const award = roundSubmissionPoints(Math.min(dayAward, remaining));
+    if (award > 0) {
+      c.score = roundSubmissionPoints((Number(c.score) || 0) + award);
+      c.submissionDownloadPoints = roundSubmissionPoints(
+        (Number(c.submissionDownloadPoints) || 0) + award
+      );
+      months[month] = roundSubmissionPoints(used + award);
+      awarded = roundSubmissionPoints(awarded + award);
+    }
+    delete pending[day];
+    changed = true;
+  }
+  if (changed) {
+    if (Object.keys(pending).length) c.downloadPending = pending;
+    else delete c.downloadPending;
+    if (Object.keys(months).length) c.downloadMonths = months;
+    else delete c.downloadMonths;
+  }
+  return { changed, awarded };
+}
+
+async function settleSubmissionDownloads(env, user, nowMs = Date.now()) {
+  const result = settleSubmissionDownloadPending(user, nowMs);
+  if (result.changed) await writeUser(env, user);
+  return result;
+}
+
+async function recordClaimSubmissionDownloads(request, env, results, claimer, nowMs = Date.now()) {
+  const KV = env && env.LTX_KV;
+  if (!KV || !Array.isArray(results) || !results.length) return;
+  const delivered = new Map();
+  for (const row of results) {
+    if (!row || !row.link) continue;
+    const fingerprint = submissionFingerprint(row.link);
+    if (!fingerprint) continue;
+    const fpHash = await submissionHashHex(fingerprint);
+    if (!delivered.has(fpHash)) {
+      delivered.set(fpHash, { code: String(row.code || '') });
+    }
+  }
+  if (!delivered.size) return;
+
+  const bucketIndexes = new Set();
+  for (const fpHash of delivered.keys()) bucketIndexes.add(submissionDownloadOwnerBucket(fpHash));
+  const owners = {};
+  for (const idx of bucketIndexes) {
+    try {
+      const bucket = await KV.get('dlowner:' + idx, 'json');
+      if (bucket && typeof bucket === 'object') {
+        for (const [fpHash, owner] of Object.entries(bucket)) {
+          if (owner && owner.uid) owners[fpHash] = owner;
+        }
+      }
+    } catch (_) {}
+  }
+
+  const owned = [];
+  for (const [fpHash, info] of delivered.entries()) {
+    const owner = owners[fpHash];
+    if (owner && owner.uid) owned.push({ fpHash, uid: String(owner.uid), code: info.code });
+  }
+  if (!owned.length) return;
+
+  const claimerUid = claimer && claimer.uid ? String(claimer.uid) : '';
+  const identity = claimerUid ? 'u:' + claimerUid : 'ip:' + clientIpOf(request);
+  const identityHash = await submissionHashHex('dlid:' + identity);
+  const day = quotaDayInfo(nowMs).day;
+  const additions = new Map();
+
+  for (const row of owned) {
+    const key = 'dlsrc:' + row.fpHash;
+    let src = null;
+    try { src = await KV.get(key, 'json'); } catch (_) {}
+    if (!src || typeof src !== 'object') src = {};
+    if (!src.seen || typeof src.seen !== 'object' || Array.isArray(src.seen)) src.seen = {};
+    if (src.seen[identityHash]) continue;
+    const slot = Object.keys(src.seen).length + 1;
+    src.seen[identityHash] = nowMs;
+    src.updated_at = nowMs;
+    try {
+      await kvPut(KV, key, JSON.stringify(src));
+    } catch (_) {
+      continue;
+    }
+    let acc = additions.get(row.uid);
+    if (!acc) {
+      acc = { count: 0, points: 0 };
+      additions.set(row.uid, acc);
+    }
+    acc.count += 1;
+    acc.points = roundSubmissionPoints(acc.points + submissionDownloadPointsForSlot(slot));
+  }
+
+  for (const [uid, acc] of additions.entries()) {
+    const user = await readUser(env, uid);
+    if (!user) continue;
+    settleSubmissionDownloadPending(user, nowMs);
+    const c = (user.contribution = user.contribution && typeof user.contribution === 'object'
+      ? user.contribution
+      : {});
+    c.submissionDownloads = Math.max(0, (Number(c.submissionDownloads) || 0) + acc.count);
+    const pending = c.downloadPending && typeof c.downloadPending === 'object'
+      ? c.downloadPending
+      : {};
+    pending[day] = roundSubmissionPoints((Number(pending[day]) || 0) + acc.points);
+    c.downloadPending = pending;
+    await writeUser(env, user);
+  }
 }
 
 async function checkSubmissionRateLimit(env, request, user, submitted) {
@@ -2121,6 +2298,11 @@ async function handleContributionAdmin(method, url, env, body) {
         try { await adjustUserContribution(env, authorUid, invertContributionDelta(delta)); } catch (_) {}
       }
       throw e;
+    }
+    if (kind === 'submission' && action === 'approve' && authorUid) {
+      try {
+        await addSubmissionDownloadOwner(env, record);
+      } catch (_) {}
     }
     return {
       status: 200,
@@ -3553,6 +3735,11 @@ async function handleAuth(method, url, request, env, body, ctx) {
   const b = body && typeof body === 'object' ? body : {};
   const auth = await authUser(request, env);
   const user = auth ? auth.user : null;
+  if (user) {
+    try {
+      await settleSubmissionDownloads(env, user, Date.now());
+    } catch (_) {}
+  }
   const today = new Date().toISOString().slice(0, 10);
   const setCookie = (value, maxAge) => {
     if (ctx) {
@@ -3693,6 +3880,9 @@ async function handleAuth(method, url, request, env, body, ctx) {
     } catch (_) {}
     if (!ok) return { status: 401, data: { error: '邮箱或密码错误', reason: 'invalidCredentials' } };
     await backfillNicknameIndex(env, rec);
+    try {
+      await settleSubmissionDownloads(env, rec, Date.now());
+    } catch (_) {}
     const sess = await createSession(env, rec, request, url);
     setCookie(sess.token, 2592000);
     return { status: 200, data: authPayload(rec) };

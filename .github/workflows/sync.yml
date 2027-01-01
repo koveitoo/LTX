@@ -57,6 +57,9 @@ jobs:
         timeout-minutes: 6
         run: python scripts/fill_javbus_gaps.py --limit 120 --budget 200 --gap 0.8 --try-code-url --missing-ttl 7
 
+      - name: 应用已核验的空白字段补全（来自原站公开查询，不覆盖现有值）
+        run: python scripts/apply_gap_fills.py
+
       - name: 从 JavTrailers 补齐缺失元数据（仅既有作品，仅填空白字段）
         continue-on-error: true
         timeout-minutes: 6
