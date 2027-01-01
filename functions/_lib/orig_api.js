@@ -864,6 +864,41 @@ function newFeedbackRecordId() {
 }
 
 const COMMENT_DAILY_SCORE_MAX = 5;
+const COMMENT_RATE_WINDOW_MS = 10 * 60 * 1000;
+const COMMENT_RATE_MAX = 20;
+const COMMENT_PER_ITEM_DAILY_MAX = 5;
+const COMMENT_LIKE_IP_DAILY_MAX = 200;
+
+function commentEnvInt(env, name, fallback) {
+  const n = Number(env && env[name]);
+  return Number.isFinite(n) && n > 0 ? Math.max(1, Math.floor(n)) : fallback;
+}
+
+function commentWriteOriginOk(request, url) {
+  let origin = '';
+  try {
+    origin = String(request && request.headers ? request.headers.get('Origin') || '' : '').trim();
+  } catch (_) {
+    return true;
+  }
+  if (!origin) return true;
+  try {
+    const o = new URL(origin);
+    const u = url && url.hostname ? url : new URL(String(url));
+    return String(o.hostname || '').toLowerCase() === String(u.hostname || '').toLowerCase();
+  } catch (_) {
+    return false;
+  }
+}
+
+function commentActorKey(accountUid, client) {
+  return accountUid ? 'u:' + accountUid : 'c:' + String(client || 'anon');
+}
+
+function commentAuthorMatches(v, accountUid, client) {
+  if (accountUid) return String(v.authorUid || '') === accountUid;
+  return !v.authorUid && String(v.client || '') === String(client || 'anon');
+}
 
 async function commentBodyScoreKey(text) {
   const normalized = String(text || '').trim().replace(/\s+/g, ' ');
@@ -939,6 +974,14 @@ async function handleComments(method, url, request, env, body) {
   } catch (_) {}
   const account = authNow && authNow.user ? authNow.user : null;
   const accountUid = account ? account.uid : '';
+  const commentWrite = method === 'POST' && (
+    url.pathname === '/api/comments' ||
+    url.pathname === '/api/comments/like' ||
+    url.pathname === '/api/comments/remove'
+  );
+  if (commentWrite && !commentWriteOriginOk(request, url)) {
+    return { status: 403, data: { error: '页面已过期，请刷新', reason: 'origin' } };
+  }
   if (url.pathname === '/api/comments' && method === 'GET') {
     const code = commentCode(url.searchParams.get('code') || url.searchParams.get('movie') || '');
     const client = str(url.searchParams.get('client'), 128);
@@ -991,7 +1034,57 @@ async function handleComments(method, url, request, env, body) {
       const left = 60000 - (Date.now() - Number(last));
       if (left > 0) return { status: 429, data: { reason: 'cooldown', retryAfter: Math.ceil(left / 1000) } };
     }
-    const id = Date.now();
+    const now = Date.now();
+    const dayInfo = quotaDayInfo(now);
+    const actorKey = commentActorKey(accountUid, client);
+    const rateMax = commentEnvInt(env, 'COMMENT_RATE_MAX', COMMENT_RATE_MAX);
+    const rateKey = 'crate:' + actorKey;
+    let rateRecent = [];
+    try {
+      const rawRate = await KV.get(rateKey, 'json');
+      if (Array.isArray(rawRate)) {
+        rateRecent = rawRate
+          .map(Number)
+          .filter((t) => Number.isFinite(t) && t <= now && now - t < COMMENT_RATE_WINDOW_MS)
+          .sort((a, b) => a - b);
+      }
+    } catch (_) {}
+    if (rateRecent.length >= rateMax) {
+      const oldest = rateRecent[rateRecent.length - rateMax];
+      return {
+        status: 429,
+        data: {
+          error: '操作频繁，请稍后重试',
+          reason: 'rate',
+          retryAfter: Math.max(1, Math.ceil((oldest + COMMENT_RATE_WINDOW_MS - now) / 1000)),
+        },
+      };
+    }
+    let existingComments = [];
+    try {
+      existingComments = await listItems(KV, 'comment:' + code + ':');
+    } catch (_) {}
+    const normalizedText = text.replace(/\s+/g, ' ');
+    let sameWorkToday = 0;
+    for (const v of existingComments) {
+      if (!commentAuthorMatches(v, accountUid, client)) continue;
+      if (String(v.body || '').trim().replace(/\s+/g, ' ') === normalizedText) {
+        return { status: 409, data: { error: '请勿重复发表', reason: 'dup' } };
+      }
+      if (commentScoreDay(v.created_at) === dayInfo.day) sameWorkToday++;
+    }
+    const perItemMax = commentEnvInt(env, 'COMMENT_PER_ITEM_DAILY_MAX', COMMENT_PER_ITEM_DAILY_MAX);
+    if (sameWorkToday >= perItemMax) {
+      return {
+        status: 429,
+        data: {
+          error: '该作品今日评论已达上限',
+          reason: 'perItem',
+          retryAfter: Math.max(1, Math.ceil((dayInfo.resetAt - now) / 1000)),
+        },
+      };
+    }
+    const id = now;
     const item = {
       id,
       uid: account ? account.uid : commentUid(client),
@@ -1005,7 +1098,7 @@ async function handleComments(method, url, request, env, body) {
       scoredLikers: [],
       likes: 0,
       baseScored: false,
-      created_at: Date.now(),
+      created_at: now,
     };
     let authorView = account;
     if (account && commentBodyLength(text) >= 15) {
@@ -1031,12 +1124,24 @@ async function handleComments(method, url, request, env, body) {
     await kvPut(KV, 'comment:' + code + ':' + id, JSON.stringify(item));
     await kvPut(KV, 'idx:comment:' + id, 'comment:' + code + ':' + id);
     await kvPut(KV, 'cooldown:' + client, String(Date.now()), { expirationTtl: 120 });
+    try {
+      const recent = rateRecent.concat([now]).slice(-rateMax);
+      await kvPut(KV, rateKey, JSON.stringify(recent), { expirationTtl: 900 });
+    } catch (_) {}
+    try {
+      const perItemKey = 'cpdi:' + actorKey + ':' + dayInfo.day + ':' + code;
+      const used = Number(await KV.get(perItemKey)) || 0;
+      await kvPut(KV, perItemKey, String(used + 1), { expirationTtl: 172800 });
+    } catch (_) {}
     return { status: 200, data: commentPublic(item, client, accountUid, authorView) };
   }
   if (url.pathname === '/api/comments/like' && method === 'POST') {
     const b = body || {};
     const id = String(b.id == null ? '' : b.id).trim();
     const client = str(b.client, 128) || 'anon';
+    const likeDayInfo = quotaDayInfo(Date.now());
+    const likeIpKey = 'clikeip:' + clientIpOf(request) + ':' + likeDayInfo.day;
+    const likeIpMax = commentEnvInt(env, 'COMMENT_LIKE_IP_DAILY_MAX', COMMENT_LIKE_IP_DAILY_MAX);
     if (!/^[0-9]{1,20}$/.test(id)) return { status: 400, data: { error: '评论 ID 无效', reason: 'id' } };
     if (!KV) return { status: 200, data: { id: Number(id), likes: 0, liked: !!b.like } };
     const fullKey = await KV.get('idx:comment:' + id);
@@ -1081,6 +1186,20 @@ async function handleComments(method, url, request, env, body) {
         }
       }
     }
+    let likeIpUsed = 0;
+    if (added) {
+      try { likeIpUsed = Number(await KV.get(likeIpKey)) || 0; } catch (_) {}
+      if (likeIpUsed >= likeIpMax) {
+        return {
+          status: 429,
+          data: {
+            error: '当前网络点赞已达上限',
+            reason: 'likeIp',
+            retryAfter: Math.max(1, Math.ceil((likeDayInfo.resetAt - Date.now()) / 1000)),
+          },
+        };
+      }
+    }
     if (added && authorUid && commentBodyLength(item.body) >= 15 && scored.length < 100) {
       const newKey = accountKey || clientKey;
       if (liked.indexOf(newKey) !== -1 && scored.indexOf(newKey) === -1) {
@@ -1096,6 +1215,9 @@ async function handleComments(method, url, request, env, body) {
     item.scoredLikers = scored;
     item.likes = liked.length;
     await kvPut(KV, fullKey, JSON.stringify(item));
+    if (added) {
+      try { await kvPut(KV, likeIpKey, String(likeIpUsed + 1), { expirationTtl: 172800 }); } catch (_) {}
+    }
     return { status: 200, data: { id: item.id, likes: item.likes, liked: commentHasLiked(liked, client, accountUid) } };
   }
   if (url.pathname === '/api/comments/remove' && method === 'POST') {
