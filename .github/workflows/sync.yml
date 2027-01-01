@@ -3,11 +3,11 @@ name: 自动更新 Jasna-LTX 数据
 on:
   # 只同步 LTX 资源：使用 liqman/ltx-catalogue 的每日全量快照做增量更新。
   # 01:09 UTC 主采集排在 liqman 每日快照（通常 00:20–00:50 UTC）之后，
-  # 07:09 UTC 作为当日兜底。每个北京时间自然日最多自动提交一次数据
+  # 07:09、13:09、19:09 UTC 作为当日兜底。每个北京时间自然日最多自动提交一次数据
   # （liqman/镜像/Nyaa/元数据与官方封面补全共用同一次提交），
   # 避免频繁触发 Cloudflare 构建；新增条目必须有下载链接，并按资源指纹去重。
   schedule:
-    - cron: '9 1,7 * * *'
+    - cron: '9 1,7,13,19 * * *'
   workflow_dispatch: {}
 
 permissions:
