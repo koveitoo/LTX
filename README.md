@@ -33,7 +33,7 @@
 | 用户手动提供的 `LTX-图片包`（离线图片目录，约 21GB） | 为现有作品补充缺失的封面、长截图与头像 | `scripts/import_ltx_image_pack.py`：默认 dry-run，`--apply` 才写入并备份；只填 `cover`/`shot` 为空的条目和未收录的头像名，按规范化番号与旧式数字前缀别名匹配（如 `420STH-136`→`STH-136`），**不覆盖已有图片**；图片转成 WebP 并写入带内容哈希的文件名，存放在 `img/pack/{covers,shots,avatars}/`（可用静态路径直接访问），不把 21GB 原包放进仓库。本次仅导入目录实际缺失的 664 张封面、7 张长截图、19 个额外头像（合计约 43MB），未匹配的 522 张封面和 2,655 张截图保持原样。 |
 
 
-同步任务由 `.github/workflows/sync.yml` 每 3 小时执行一次（UTC 01:09 / 04:09 / 07:09 / 10:09 / 13:09 / 16:09 / 19:09 / 22:09）；其中 01:09 UTC 这轮排在 liqman 每日快照发布（通常 00:20–00:50 UTC）之后，当天新增能第一时间进入目录；「自动补全缺失封面」任务成功后也会自动触发一次同步，运行日志会输出 liqman、sukebei、JavDB、JavBus、JavTrailers、JavGuru 等公开采集源的 IPv4 可达性诊断。sukebei LTX 补链、公开 JavDB / JavBus / JavTrailers / JavGuru 与字幕/截图回填均按时间预算限量运行，失败不会阻断主数据同步。JavDB 只匿名访问公开页面，不使用账号 Cookie。每次构建前由 `scripts/audit_catalog.py` 校验硬性规则（全部有链、无重复番号/指纹、无坏题材、无占位封面），审计不通过时工作流不会提交目录。
+同步任务由 `.github/workflows/sync.yml` 每天 UTC 01:09 与 07:09 各巡检一次；其中 01:09 UTC 这轮排在 liqman 每日快照发布（通常 00:20–00:50 UTC）之后，当天新增能第一时间进入目录，07:09 UTC 作为当日兜底。每个北京时间自然日最多自动提交一次数据，已提交过则后续巡检只校验、不再提交，避免重复触发 Cloudflare 部署。运行日志会输出 liqman、sukebei、JavDB、JavBus、JavTrailers、JavGuru 等公开采集源的 IPv4 可达性诊断。sukebei LTX 补链、公开 JavDB / JavBus / JavTrailers / JavGuru 与字幕/截图回填均按时间预算限量运行，失败不会阻断主数据同步。JavDB 只匿名访问公开页面，不使用账号 Cookie。每次构建前由 `scripts/audit_catalog.py` 校验硬性规则（全部有链、无重复番号/指纹、无坏题材、无占位封面），审计不通过时工作流不会提交目录。
 
 > 渠道准入核验：`qiucx/my-ltx-hub` 的 133 条新增作品经 sukebei 种子标题核验为普通 JAV（`[Reducing Mosaic]`/`[FHD]`/WEB-DL 等，无 LTX 标识），已拒绝新增；`Keylee1989/avplay-plus` 中 4,260 条 LTX 标记资源与现有目录的番号和 ed2k 指纹完全重复，无新增。无链接或非 LTX 资源一律不入库。
 
@@ -95,7 +95,7 @@
    - 直连 **Aria2 RPC**、**115 云下载**。
 4. **全自动云端同步（无需手动干预）**：
 - 主数据来自 LTX 每日全量快照，多镜像补充元数据，JavDB / JavBus / JavTrailers / JavGuru / SubtitleCat / JavFree 按预算补齐空白字段。
-- 内置 `.github/workflows/sync.yml`，在 GitHub Actions 云端**每 3 小时自动巡检一次**（「自动补全缺失封面」任务完成后也会联动触发），新资源去重入库后自动重建分片并触发 Cloudflare 部署。
+- 内置 `.github/workflows/sync.yml`，在 GitHub Actions 云端**每天自动巡检**（01:09/07:09 UTC 两次采集机会，但每个北京时间自然日最多提交一次数据），新资源去重入库后自动重建分片并触发 Cloudflare 部署；同一自然日不重复提交/部署。
 
 ---
 
@@ -116,7 +116,7 @@ jasna-ltx/
 │   └── sync.js                 # 全自动数据更新同步引擎
 ├── .github/
 │   └── workflows/
-│       └── sync.yml            # GitHub Actions 云端定时作业（每 3 小时自动跑，并联动封面任务）
+│       └── sync.yml            # GitHub Actions 云端定时作业（每天巡检，每日最多提交部署一次）
 ├── wrangler.toml               # Cloudflare Pages 配置文件
 └── README.md
 ```
@@ -152,7 +152,7 @@ jasna-ltx/
 ### 第三步：享受全自动同步
 
 - 从此之后，**你完全不需要任何手动操作**！
-- 位于 `.github/workflows/sync.yml` 的 GitHub 定时机器人会在云端每 3 小时运行数据同步、目录构建和质量审计脚本；「自动补全缺失封面」任务成功后也会自动触发它。
+- 位于 `.github/workflows/sync.yml` 的 GitHub 定时机器人每天 UTC 01:09 与 07:09 各运行一次数据同步、目录构建和质量审计脚本；每个北京时间自然日最多自动提交并部署一次，避免重复消耗 Cloudflare 次数。
 - 一旦检测到有新片发布，机器人会自动更新数据并提交到你的 GitHub。
 - Cloudflare 会在 10 秒内自动检测到 GitHub 变动，完成新资源的自动上线发布！
 
