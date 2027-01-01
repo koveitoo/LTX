@@ -34,6 +34,23 @@ const SESSION_MEM = new Map();
 const SESSION_CACHE = new Map();
 const CATALOG_RESPONSE_MODES = ['page', 'similar', 'downloadedCount'];
 
+// Active site announcement, mirroring the original /api/announcement payload.
+// Keep the five translations and timestamps intact: the frontend keys its
+// dismissal state on `${id}:${updated_at || published_at}`.
+const ACTIVE_ANNOUNCEMENT = {
+  id: 1,
+  content: '为维护公平有序的平台环境，保障内容与评分的真实可靠，平台将持续检测恶意刷分、恶意提交与恶意反馈行为，一经核实，将对违规用户采取功能限制及拉黑处置，请共同遵守使用规范，感谢理解与支持；已被拉黑的用户，如有误判，请在建议反馈里说明情况申请解封',
+  translations: {
+    en: 'To maintain a fair and orderly platform environment and ensure the authenticity of content and ratings, we will continuously detect malicious behavior and restrict or ban violators upon verification. Please follow the usage guidelines and thank you for your understanding and support. If you have been banned by mistake, please explain the situation in the feedback section to appeal for unban.',
+    ja: '公正で秩序のあるプラットフォーム環境を維持し、コンテンツや評価の真実性を確保するために、悪意のある行動を継続して検知します。検証後、違反者は機能制限またはブロック処置を受けます。使用規範に従ってください。理解とサポートありがとうございます。誤判によるブロックの場合、フィードバックセクションで状況を説明して解除申請してください。',
+    ko: '공정하고 질서있는 플랫폼 환경을 유지하고 콘텐츠 및 평가의 진실성을 보장하기 위해 악의적인 행동을 지속적으로 검출합니다. 검증 후 위반자는 기능 제한 또는 블랙리스트 조치를 받게 됩니다. 사용 규약을 준수해 주시기 바랍니다. 이해와 지원 감사합니다. 오류로 인한 블랙리스트의 경우 피드백 섹션에서 상황을 설명하여 해제申请해 주시기 바랍니다.',
+    'zh-CN': '为维护公平有序的平台环境，保障内容与评分的真实可靠，平台将持续检测恶意刷分、恶意提交与恶意反馈行为，一经核实，将对违规用户采取功能限制及拉黑处置，请共同遵守使用规范，感谢理解与支持；已被拉黑的用户，如有误判，请在建议反馈里说明情况申请解封',
+    'zh-TW': '為維護公平有序的平台環境，保障內容與評分的真實可靠，平台將持續偵測惡意刷分、惡意提交與惡意反饋行為，一經核實，將對違規用戶採取功能限制及拉黑處置，请共同遵守使用規範，感謝理解與支持；已被拉黑的用戶，如有誤判，请在建議反饋里說明情況申請解封',
+  },
+  published_at: 1798722061569,
+  updated_at: 1798723053833,
+};
+
 // Cloudflare KV rejects writes to the same key more than once per second with
 // HTTP 429.  Contribution updates and rapid like/unlike actions touch a shared
 // user, comment or list key, so retry those writes with a short backoff instead
@@ -3857,7 +3874,7 @@ async function dispatch(method, url, request, env, body, ctx) {
   }
 
   if (path === '/api/announcement' && method === 'GET') {
-    return { status: 200, data: { announcement: null } };
+    return { status: 200, data: { announcement: ACTIVE_ANNOUNCEMENT } };
   }
 
   if (path === '/api/feedback/link-status' && method === 'GET') {
