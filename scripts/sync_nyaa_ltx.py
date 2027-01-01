@@ -27,6 +27,7 @@ import html
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -142,6 +143,30 @@ def make_opener(proxy: str | None):
     if proxy:
         handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
     return urllib.request.build_opener(*handlers)
+
+
+def install_ipv4_only():
+    """Prefer IPv4 DNS answers for hosts whose IPv6 route is unreachable.
+
+    GitHub's hosted runners can resolve sukebei.nyaa.si to an IPv6 address
+    that does not complete a TLS handshake.  The source probe uses curl -4
+    successfully, so mirror that behaviour when LTX_FORCE_IPV4 is enabled.
+    """
+    if getattr(socket, "_ltx_ipv4_patched", False):
+        return
+    original = socket.getaddrinfo
+
+    def ipv4_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        if family in (socket.AF_UNSPEC, socket.AF_INET6):
+            try:
+                return original(host, port, socket.AF_INET, type, proto, flags)
+            except socket.gaierror:
+                if family == socket.AF_INET6:
+                    raise
+        return original(host, port, family, type, proto, flags)
+
+    socket.getaddrinfo = ipv4_getaddrinfo
+    socket._ltx_ipv4_patched = True
 
 
 def fetch_text(opener, url: str, tries: int = 2, timeout: int = 30) -> str:
@@ -721,6 +746,7 @@ def apply_to_catalogue(cache: dict, opener, args, movies: dict):
 def main():
     ap = argparse.ArgumentParser(description="Sync LTX-only magnet releases from sukebei.nyaa.si")
     ap.add_argument("--proxy", default=os.environ.get("LTX_PROXY") or os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or "")
+    ap.add_argument("--force-ipv4", action="store_true", default=os.environ.get("LTX_FORCE_IPV4", "").lower() in ("1", "true", "yes"))
     ap.add_argument("--offline", action="store_true", help="no network; apply committed cache only")
     ap.add_argument("--no-discover", action="store_true", help="skip search discovery; apply cache (optionally fetching missing original metadata)")
     ap.add_argument("--full", action="store_true", help="refresh every broad sort order now")
@@ -737,6 +763,8 @@ def main():
     ap.add_argument("--state", default=str(STATE))
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
+    if args.force_ipv4 and not args.offline:
+        install_ipv4_only()
 
     movies_path = Path(args.movies)
     state_path = Path(args.state)

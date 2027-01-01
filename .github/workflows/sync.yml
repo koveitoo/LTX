@@ -55,6 +55,7 @@ jobs:
         timeout-minutes: 8
         env:
           LTX_PROXY: ${{ secrets.LTX_PROXY }}
+          LTX_FORCE_IPV4: '1'
         run: python scripts/sync_nyaa_ltx.py --budget 240 --orig-budget 120 --newest-pages 14 --workers 2
 
       - name: 从 JavDB 补齐缺失元数据（仅既有作品，仅填空白字段）
