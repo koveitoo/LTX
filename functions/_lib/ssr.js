@@ -66,6 +66,30 @@ const LANG_SCRIPT = `<script>
 const FAVICON =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff5c7a'/%3E%3Cstop offset='1' stop-color='%23ff8f6b'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='15' fill='url%28%23g%29'/%3E%3Cpath d='M20 14h10v27h16v9H20z' fill='%23fff'/%3E%3C/svg%3E";
 
+// The original Vue bundle resolves asset URLs with `new URL(value)` and drops
+// root-relative URLs such as `/img/pack/...`. Resolve those same-origin paths
+// against the current origin so imported local covers, screenshots and
+// avatars remain visible after hydration.
+const URL_COMPAT_SCRIPT = `<script>
+(function () {
+  try {
+    var NativeURL = window.URL;
+    function CompatURL(input, base) {
+      if (typeof input === 'string' && input.charAt(0) === '/' && input.charAt(1) !== '/' && (base === undefined || base === null)) {
+        return new NativeURL(input, location.origin);
+      }
+      return base === undefined ? new NativeURL(input) : new NativeURL(input, base);
+    }
+    CompatURL.prototype = NativeURL.prototype;
+    if (NativeURL.canParse) CompatURL.canParse = NativeURL.canParse.bind(NativeURL);
+    if (NativeURL.parse) CompatURL.parse = NativeURL.parse.bind(NativeURL);
+    if (NativeURL.createObjectURL) CompatURL.createObjectURL = NativeURL.createObjectURL.bind(NativeURL);
+    if (NativeURL.revokeObjectURL) CompatURL.revokeObjectURL = NativeURL.revokeObjectURL.bind(NativeURL);
+    window.URL = CompatURL;
+  } catch (e) {}
+})();
+</script>`;
+
 const CRITICAL_CSS =
   'html,body{color:#e8e8ec;background:#0f1013;margin:0}html[data-theme=light],html[data-theme=light] body{color:#181a20;background:#f5f6f8}.sr-only{clip:rect(0 0 0 0);white-space:nowrap;border:0;width:1px;height:1px;margin:-1px;padding:0;position:absolute;overflow:hidden}';
 
@@ -168,6 +192,7 @@ function head(opts) {
 <meta name="ltx-app" content="ltx-115">
 <style>${CRITICAL_CSS}</style>
 ${THEME_SCRIPT}
+${URL_COMPAT_SCRIPT}
   <script type="module" crossorigin src="/assets/index-DGXevK-6.js"></script>
   <link rel="modulepreload" crossorigin href="/assets/core-BRlCxDfQ.js">
   <link rel="stylesheet" crossorigin href="/assets/core-DQBHx4KA.css">

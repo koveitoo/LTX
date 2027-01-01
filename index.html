@@ -82,6 +82,25 @@
   } catch (e) {}
 })()
 </script>
+<script>
+(function () {
+  try {
+    var NativeURL = window.URL;
+    function CompatURL(input, base) {
+      if (typeof input === 'string' && input.charAt(0) === '/' && input.charAt(1) !== '/' && (base === undefined || base === null)) {
+        return new NativeURL(input, location.origin);
+      }
+      return base === undefined ? new NativeURL(input) : new NativeURL(input, base);
+    }
+    CompatURL.prototype = NativeURL.prototype;
+    if (NativeURL.canParse) CompatURL.canParse = NativeURL.canParse.bind(NativeURL);
+    if (NativeURL.parse) CompatURL.parse = NativeURL.parse.bind(NativeURL);
+    if (NativeURL.createObjectURL) CompatURL.createObjectURL = NativeURL.createObjectURL.bind(NativeURL);
+    if (NativeURL.revokeObjectURL) CompatURL.revokeObjectURL = NativeURL.revokeObjectURL.bind(NativeURL);
+    window.URL = CompatURL;
+  } catch (e) {}
+})();
+</script>
   <script type="module" crossorigin src="/assets/index-DGXevK-6.js"></script>
   <link rel="modulepreload" crossorigin href="/assets/core-BRlCxDfQ.js">
   <link rel="stylesheet" crossorigin href="/assets/core-DQBHx4KA.css">
