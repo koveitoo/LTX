@@ -55,6 +55,11 @@ jobs:
           LTX_FORCE_IPV4: '1'
         run: python scripts/sync_nyaa_ltx.py --budget 240 --orig-budget 120 --newest-pages 14 --workers 2
 
+      - name: 从 Nyaa LTX 缓存追加已存在作品的多资源磁力链接
+        continue-on-error: true
+        timeout-minutes: 3
+        run: python scripts/import_nyaa_extra_links.py --apply
+
       - name: 从 JavDB 补齐缺失元数据（仅既有作品，仅填空白字段）
         continue-on-error: true
         run: python scripts/fill_javdb_gaps.py --limit 100 --budget 240 --gap 1.0 --no-exact-search
