@@ -8,11 +8,11 @@
 
 ## 数据来源与同步管线
 
-本站目标是**功能与界面元素 1:1 复刻原站**，资源目录不要求与原站逐条一致，而是通过我们自己的多渠道**只采集有真实下载链接的 LTX 资源并不断丰富**：原站当前元数据快照提供高质量基础数据，再结合 xiaoma 镜像、liqman 每日 CSV、GitHub 镜像、sukebei LTX 磁力与按日领取的原站链接等自有渠道，当前 `data/movies.json` 保留 **12,130 条全部带真实链接**的作品并会继续增长（2026-12-30 通过原站登录账号额度领取新增 120 条；2026-12-31 通过 Nyaa LTX 检索新增 38 条；2027-01-01 例行同步累计新增 24 条，同日通过原站访客额度领取新增 60 条）。新条目必须带有效下载链接才会入库，按资源文件指纹（ed2k 的 size+md4、magnet 的 btih）去重；没有链接的条目不进入目录。番号按零填充规范化去重（如 `JUR-081` = `JUR-81`）。
+本站目标是**功能与界面元素 1:1 复刻原站**，资源目录不要求与原站逐条一致，而是通过我们自己的多渠道**只采集有真实下载链接的 LTX 资源并不断丰富**：原站当前元数据快照提供高质量基础数据，再结合 xiaoma 镜像、liqman 每日 CSV、GitHub 镜像、sukebei LTX 磁力与按日领取的原站链接等自有渠道，当前 `data/movies.json` 保留 **12,250 条全部带真实链接**的作品并会继续增长（2026-12-30 通过原站登录账号额度领取新增 120 条；2026-12-31 通过 Nyaa LTX 检索新增 38 条；2027-01-01 例行同步累计新增 24 条，同日通过原站访客额度领取新增 60 条，再通过原站登录账号额度领取新增 120 条）。新条目必须带有效下载链接才会入库，按资源文件指纹（ed2k 的 size+md4、magnet 的 btih）去重；没有链接的条目不进入目录。番号按零填充规范化去重（如 `JUR-081` = `JUR-81`）。
 
 | 来源 | 用途 | 方式 |
 | --- | --- | --- |
-| `ltxlib.dpdns.org`（原站；普通 Chrome 通过 Turnstile 后读取加密 API） | 高质量**元数据基准**（标题/中文标题/演员/题材/封面/截图/字幕/评分/`pending`/`resources` 等）与额外的真实链接领取渠道 | `/api/items/query` 分页快照作为元数据来源；只保留已取得真实链接的作品，原站真实下载链接通过 `/api/resources/claim` 领取（游客 60/IP/日；登录账号按等级，Lv.1 为 120/日，按账号独立计数）补充到目录。2026-12-30 已用登录账号额度成功领取并新增 120 条（112 ed2k、8 磁力） |
+| `ltxlib.dpdns.org`（原站；普通 Chrome 通过 Turnstile 后读取加密 API） | 高质量**元数据基准**（标题/中文标题/演员/题材/封面/截图/字幕/评分/`pending`/`resources` 等）与额外的真实链接领取渠道 | `/api/items/query` 分页快照作为元数据来源；只保留已取得真实链接的作品，原站真实下载链接通过 `/api/resources/claim` 领取（游客 60/IP/日；登录账号按等级，Lv.1 为 120/日，按账号独立计数）补充到目录。2026-12-30 已用登录账号额度成功领取并新增 120 条（112 ed2k、8 磁力）；2027-01-01 再次用登录账号额度领取新增 120 条（115 ed2k、5 磁力） |
 | [liqman/ltx-catalogue](https://github.com/liqman/ltx-catalogue) | 每日 LTX 全量目录快照（主数据源） | 拉取 `data/ltx_catalogue.csv`，增量合并、链接按指纹去重 |
 | [ixjx/my-ltx-hub](https://github.com/ixjx/my-ltx-hub)、[DowenAI/jasna-ltx-site](https://github.com/DowenAI/jasna-ltx-site)、[jiangfenggang/my-ltx-site](https://github.com/jiangfenggang/my-ltx-site) | 镜像目录（补齐缺失字段/新增链接） | 拉取各自 `data/movies.json`，只补空白字段，新增资源去重 |
 | [pcshmily/my-ltx-site](https://github.com/pcshmily/my-ltx-site)、[qun950303/jasna-ltx](https://github.com/qun950303/jasna-ltx)、[LargeFace/jasna-ltx](https://github.com/LargeFace/jasna-ltx)、[silent1214/jasna-ltx-mirror](https://github.com/silent1214/jasna-ltx-mirror)、[qw7843805/my-ltx-hub](https://github.com/qw7843805/my-ltx-hub) | 扩展镜像渠道（补齐标题/演员/片商/日期/封面/评分等空白字段；只新增带链接作品） | 拉取各自 `data/movies.json`，仅填空白字段，按 ed2k/magnet 指纹与番号去重 |
