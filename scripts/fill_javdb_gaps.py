@@ -519,11 +519,28 @@ def score_gap(item):
     return w
 
 
-def rating_needs_refresh(item, d):
-    """Old cache entries predate the nested-span rating parser; refetch once."""
-    if d.get("_rating_checked"):
+RATING_REFRESH_SECONDS = 7 * 86400
+
+
+def rating_needs_refresh(item, d, now=None):
+    """Refetch stale or previously unreadable ratings.
+
+    Old cache entries were marked _rating_checked even when the score or vote
+    count could not be parsed.  A rating that was absent can appear later, so
+    missing fields are retried once and then at most once every 7 days.
+    """
+    if not d.get("_rating_checked"):
+        return (not item.get("votes") and not d.get("votes")) or (
+            not item.get("score") and not d.get("score")
+        )
+    need_votes = not item.get("votes") and not d.get("votes")
+    need_score = not item.get("score") and not d.get("score")
+    if not (need_votes or need_score):
         return False
-    return (not item.get("votes") and not d.get("votes")) or (not item.get("score") and not d.get("score"))
+    checked_at = int(d.get("_rating_checked_at") or 0)
+    if not checked_at:
+        return True
+    return (now if now is not None else time.time()) - checked_at >= RATING_REFRESH_SECONDS
 
 
 def main():
@@ -652,6 +669,7 @@ def main():
             blocked = 0
             d = parse_detail(html, vid)
             d["_rating_checked"] = True
+            d["_rating_checked_at"] = int(time.time())
             by_vid[vid] = d
             fetched += 1
             if apply_fields(it, d, genre_map, stats):
