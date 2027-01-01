@@ -30,6 +30,8 @@
 | MGS / Knights / MAX-A / S1 / Up-timely | 补全官方无水印封面 | 官方页面与 CDN 探测，写入封面映射 |
 | 本地 `LTX-1.6` 工具（`%LOCALAPPDATA%\LtxDesk\library.json`） | 导入人工领取的链接库（补齐缺失主链接，或为已有作品补充新的有效链接） | `scripts/import_ltx_desk.py`：默认 dry-run，`--apply` 才写入；读取用户在 `LTX-1.6` 中人工登录/验证后保存的本地 `library.json`，只接受有效且非 pending 的 ed2k/magnet，按全目录指纹去重；已有番号追加为额外资源，新番号必须存在于 `_orig_full_items.json` 并以其中元数据构造条目，否则跳过。脚本不驱动工具、不登录、不绕过原站额度，也不新增无链接或非 LTX 条目；写入前备份，之后仍需执行同步构建与审计 |
 | 用户手动提供的 `ltx-link-finder-电脑版.html`（LTX 资源站离线版 5.0，共 16,967 条） | 一次性补充带链资源（离线包不会自动更新，不接入定时任务） | `scripts/import_ltx_finder_offline.py`：默认 dry-run，`--apply` 才写入并备份；解析 HTML 内嵌 `const DATA`，只接受有效且源标记不为“链接无效”的 ed2k/magnet；按规范化番号、旧式数字前缀别名与全目录链接指纹去重；新番号须含 LTX/98T/JASNA/restored 标识，已有作品只追加新链接并为标题/日期/片商/演员/题材/评分/票数/字幕补空白；不覆盖已有值，不导入内嵌 base64 封面（源文件没有 `title_zh`），新增条目后续由常规元数据管线补齐。本次新增 5,192 部 / 5,194 条链接，另为 102 部作品补 104 条链接、4 条字幕、1 条演员 |
+| 用户手动提供的 `LTX-图片包`（离线图片目录，约 21GB） | 为现有作品补充缺失的封面、长截图与头像 | `scripts/import_ltx_image_pack.py`：默认 dry-run，`--apply` 才写入并备份；只填 `cover`/`shot` 为空的条目和未收录的头像名，按规范化番号与旧式数字前缀别名匹配（如 `420STH-136`→`STH-136`），**不覆盖已有图片**；图片转成 WebP 并写入带内容哈希的文件名，存放在 `img/pack/{covers,shots,avatars}/`（可用静态路径直接访问），不把 21GB 原包放进仓库。本次仅导入目录实际缺失的 664 张封面、7 张长截图、19 个额外头像（合计约 43MB），未匹配的 522 张封面和 2,655 张截图保持原样。 |
+
 
 同步任务由 `.github/workflows/sync.yml` 每 6 小时执行一次（UTC 01:09 / 07:09 / 13:09 / 19:09）；其中 01:09 UTC 这轮排在 liqman 每日快照发布（通常 00:20–00:50 UTC）之后，当天新增能第一时间进入目录。sukebei LTX 补链、公开 JavDB / JavBus / JavTrailers / JavGuru 与字幕/截图回填均按时间预算限量运行，失败不会阻断主数据同步。JavDB 只匿名访问公开页面，不使用账号 Cookie。每次构建前由 `scripts/audit_catalog.py` 校验硬性规则（全部有链、无重复番号/指纹、无坏题材、无占位封面），审计不通过时工作流不会提交目录。
 
