@@ -966,6 +966,11 @@ function commentCode(raw) {
   return c;
 }
 
+function blockedAccountResponse(user) {
+  if (!user || !user.blocked) return null;
+  return { status: 403, data: { error: '当前账号已被限制此操作', reason: 'blocked' } };
+}
+
 async function handleComments(method, url, request, env, body) {
   const KV = env && env.LTX_KV;
   let authNow = null;
@@ -981,6 +986,10 @@ async function handleComments(method, url, request, env, body) {
   );
   if (commentWrite && !commentWriteOriginOk(request, url)) {
     return { status: 403, data: { error: '页面已过期，请刷新', reason: 'origin' } };
+  }
+  if ((url.pathname === '/api/comments' || url.pathname === '/api/comments/like') && method === 'POST') {
+    const blockedComment = blockedAccountResponse(account);
+    if (blockedComment) return blockedComment;
   }
   if (url.pathname === '/api/comments' && method === 'GET') {
     const code = commentCode(url.searchParams.get('code') || url.searchParams.get('movie') || '');
@@ -1556,6 +1565,8 @@ async function handleSubmissions(method, url, request, env, body) {
   const author = auth && auth.user;
   const authorUid = author ? String(author.uid || '') : '';
   const authorName = author ? str(author.displayName, 80).trim() : '';
+  const blockedSubmission = blockedAccountResponse(author);
+  if (blockedSubmission) return blockedSubmission;
   const client = str(b.client, 128) || 'anon';
   // The original r24 change log raises the hourly link submission limit to
   // 1,000 lines, counted per submitted link rather than per request.
@@ -1728,6 +1739,13 @@ async function handleSuggestions(method, url, request, env, body) {
     if (b.hp != null && String(b.hp).trim() !== '') {
       return { status: 403, data: { error: '当前无法提交反馈', reason: 'blocked' } };
     }
+    let suggestionUser = null;
+    try {
+      const suggestionAuth = await authUser(request, env);
+      suggestionUser = suggestionAuth && suggestionAuth.user;
+    } catch (_) {}
+    const suggestionBlocked = blockedAccountResponse(suggestionUser);
+    if (suggestionBlocked) return suggestionBlocked;
     const text = String(b.body ?? b.message ?? b.content ?? '').trim();
     if (!text) return { status: 400, data: { error: '请输入建议或反馈内容', reason: 'empty' } };
     if (suggestionLooksJunk(text)) {
@@ -1886,6 +1904,8 @@ async function handleFeedback(method, url, request, env, body) {
     } catch (_) {}
     const authorUid = author ? String(author.uid || '') : '';
     const authorName = author ? str(author.displayName, 80).trim() : '';
+    const blockedFeedback = blockedAccountResponse(author);
+    if (blockedFeedback) return blockedFeedback;
     const code = str(b.code || b.movie, 64).toUpperCase();
     const reason = str(b.reason || b.kind || b.type, 40);
     const links = (Array.isArray(b.links) ? b.links : []).filter((x) => typeof x === 'string' && x).slice(0, 20);
@@ -2445,6 +2465,10 @@ async function handleLists(method, url, request, env, body) {
   } catch (_) {}
   const authUid = authNow && authNow.user ? authNow.user.uid : '';
   const authName = authNow && authNow.user ? String(authNow.user.displayName || '') : '';
+  if (method === 'POST') {
+    const blockedList = blockedAccountResponse(authNow && authNow.user);
+    if (blockedList) return blockedList;
+  }
   const metaOpts = { client, editKeys, authUid };
 
   if (isListsRoot && method === 'GET') {
@@ -3713,6 +3737,8 @@ async function handleAuth(method, url, request, env, body, ctx) {
 
   if (path === '/api/auth/profile' && method === 'POST') {
     if (!user) return { status: 401, data: { error: '请先登录', reason: 'auth' } };
+    const blockedProfile = blockedAccountResponse(user);
+    if (blockedProfile) return blockedProfile;
     const name = str(b.displayName, 80).trim();
     if ([...name].length > 24 || /[\u0000-\u001f\u007f]/.test(name) || /(https?:\/\/|www\.)/i.test(name)) {
       return { status: 400, data: { error: '昵称不符合要求', reason: 'invalidDisplayName' } };
@@ -3875,6 +3901,8 @@ async function handleAuth(method, url, request, env, body, ctx) {
 
   if (path === '/api/auth/bind-email' && method === 'POST') {
     if (!user) return { status: 401, data: { error: '请先登录', reason: 'auth' } };
+    const blockedEmail = blockedAccountResponse(user);
+    if (blockedEmail) return blockedEmail;
     if (user.email) return { status: 409, data: { error: '已绑定邮箱', reason: 'emailAlreadyBound' } };
     const email = str(b.email, 254).trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return { status: 400, data: { error: '邮箱格式不正确', reason: 'invalidEmail' } };
