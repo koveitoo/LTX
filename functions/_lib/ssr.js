@@ -126,6 +126,13 @@ export function esc(v) {
     .replace(/'/g, '&#39;');
 }
 
+function absoluteImage(origin, value) {
+  const s = String(value || '').trim();
+  if (!s) return '';
+  if (s.charAt(0) === '/' && s.charAt(1) !== '/') return origin + s;
+  return s;
+}
+
 export function jsonForScript(obj) {
   return JSON.stringify(obj)
     .replace(/</g, '\\u003c')
@@ -300,7 +307,7 @@ export async function renderHome({ origin, catalog, firstPage, actor, env, reque
         title,
         description,
         canonical,
-        ogImage: firstPage.items[0]?.cover || img,
+        ogImage: absoluteImage(origin, firstPage.items[0]?.cover) || img,
         jsonLd: ld,
         ssrCss,
       }) +
@@ -341,7 +348,7 @@ export async function renderMovie({ origin, catalog, item, related, env, request
   const canonical = `${origin}/movie/${encodeURIComponent(code)}`;
   const titleText = item ? movieTitleText(item) : '';
   const displayTitle = item ? `${code} ${item.title_zh || item.title || ''}`.trim() : '';
-  const ogImage = item && item.cover ? item.cover : `${origin}/og-image.png`;
+  const ogImage = absoluteImage(origin, item && item.cover) || `${origin}/og-image.png`;
 
   if (!item) {
     const title = `${code} - 未找到该作品 - Jasna-LTX 资源库`;
