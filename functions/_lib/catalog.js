@@ -14,6 +14,7 @@ const PAGE_SIZE = 60;
 const TOP_ACTORS = 48;
 const TOP_LIMIT = 100;
 const BATCH_LIMIT = 10000;
+const FOUR_K_MIN_BYTES = 12 * 1024 * 1024 * 1024;
 const UNKNOWN_ACTOR = '（未知女优）';
 const PLACEHOLDER_ACTORS = new Set([
   'n',
@@ -261,6 +262,26 @@ function hash64(str) {
   return out;
 }
 
+const ALL_RESOURCE_TYPES = ['ed2k', 'magnet'];
+
+function resourceTypesOf(item) {
+  const out = new Set();
+  if (item && ALL_RESOURCE_TYPES.includes(item.linkType)) out.add(item.linkType);
+  for (const r of Array.isArray(item && item.resources) ? item.resources : []) {
+    if (r && ALL_RESOURCE_TYPES.includes(r.type)) out.add(r.type);
+  }
+  return [...out];
+}
+
+function isFourKItem(item) {
+  let maxSize = Number(item && item.size) || 0;
+  for (const r of Array.isArray(item && item.resources) ? item.resources : []) {
+    const size = Number(r && r.size) || 0;
+    if (size > maxSize) maxSize = size;
+  }
+  return maxSize > FOUR_K_MIN_BYTES;
+}
+
 function buildCatalog(raw) {
   const items = Array.isArray(raw.items) ? raw.items : [];
   const now = Number(raw.updated_at) || Date.now();
@@ -300,6 +321,8 @@ function buildCatalog(raw) {
     )
       .toLowerCase();
     const t98 = isT98Item(item);
+    const types = resourceTypesOf(item);
+    const fourK = isFourKItem(item);
 
     return {
       item,
@@ -327,6 +350,8 @@ function buildCatalog(raw) {
       hasSub: !!item.subtitle,
       solo: actors.length === 1,
       t98,
+      types,
+      fourK,
       score: scoreN,
       rank,
       searchText,
@@ -344,6 +369,7 @@ function buildCatalog(raw) {
     subCount: 0,
     soloCount: 0,
     t98Count: 0,
+    fourKCount: 0,
     detailsPending: 0,
   };
   for (const p of prepared) {
@@ -353,10 +379,13 @@ function buildCatalog(raw) {
     } else {
       globalCounts.statusCounts.ok++;
     }
-    if (p.type) globalCounts.typeCounts.set(p.type, (globalCounts.typeCounts.get(p.type) || 0) + 1);
+    for (const type of p.types) {
+      globalCounts.typeCounts.set(type, (globalCounts.typeCounts.get(type) || 0) + 1);
+    }
     if (p.hasSub) globalCounts.subCount++;
     if (p.solo) globalCounts.soloCount++;
     if (p.t98) globalCounts.t98Count++;
+    if (p.fourK) globalCounts.fourKCount++;
   }
 
   const { actorTotals, avatars } = buildActorMeta(raw, prepared);
@@ -448,8 +477,8 @@ function stripSsrItem(item) {
   out.hasShot = !!(item && item.shot);
   out.resourceCount = availableResourceCount(item);
   out.link = '';
-  out.linkType = null;
-  delete out.hasLink;
+  out.linkType = item.linkType || '';
+  out.hasLink = availableResourceCount(item) > 0;
   delete out.links;
   delete out.pending_links;
   // The original home/actor SSR payload only carries a slim item; resource
@@ -850,6 +879,7 @@ function normalizeParams(input, defaults) {
     if (p.type !== 'ed2k' && p.type !== 'magnet') throw invalidQueryError();
     type = p.type;
   }
+  const fourK = p.fourK === true || p.fourK === 1 || p.fourK === '1';
   let status = 'all';
   if (has('status') && p.status !== undefined) {
     if (p.status !== 'all' && p.status !== 'ok' && p.status !== 'pending') throw invalidQueryError();
@@ -954,6 +984,7 @@ function normalizeParams(input, defaults) {
     maker,
     makerKey: maker ? foldHan(maker) : null,
     type,
+    fourK,
     sub: p.sub === true || p.sub === 1 || p.sub === '1',
     solo: p.solo === true || p.solo === 1 || p.solo === '1',
     t98: p.t98 === true || p.t98 === 1 || p.t98 === '1',
@@ -992,7 +1023,8 @@ function matches(p, q, sets) {
   if (q.status === 'pending' && !p.pending) return false;
   if (q.genreKeys.length && !q.genreKeys.every((g) => p.genreKeys.includes(g))) return false;
   if (q.makerKey && p.makerKey !== q.makerKey) return false;
-  if (q.type && p.type !== q.type) return false;
+  if (q.type && !p.types.includes(q.type)) return false;
+  if (q.fourK && !p.fourK) return false;
   if (q.sub && !p.hasSub) return false;
   if (q.solo && !p.solo) return false;
   if (q.t98 && !p.t98) return false;
@@ -1263,6 +1295,7 @@ export function queryCatalog(catalog, rawParams, opts = {}) {
   let subCount = 0;
   let soloCount = 0;
   let t98Count = 0;
+  let fourKCount = 0;
   let detailsPending = 0;
   for (const p of matched) {
     if (p.pending) {
@@ -1271,7 +1304,9 @@ export function queryCatalog(catalog, rawParams, opts = {}) {
     } else {
       statusCounts.ok++;
     }
-    if (p.type) typeCountsMap.set(p.type, (typeCountsMap.get(p.type) || 0) + 1);
+    for (const type of p.types) {
+      typeCountsMap.set(type, (typeCountsMap.get(type) || 0) + 1);
+    }
     const countActors = p.actors.length ? p.actors : [UNKNOWN_ACTOR];
     for (const actor of countActors) {
       if (catalog.actorNames && !catalog.actorNames.has(actor)) continue;
@@ -1285,6 +1320,7 @@ export function queryCatalog(catalog, rawParams, opts = {}) {
     if (p.hasSub) subCount++;
     if (p.solo) soloCount++;
     if (p.t98) t98Count++;
+    if (p.fourK) fourKCount++;
   }
   // API queries always include faceted counts, even when metadata=false is
   // used for lightweight list refreshes.  The SSR firstPage payload is a
@@ -1332,6 +1368,7 @@ export function queryCatalog(catalog, rawParams, opts = {}) {
     subCount,
     soloCount,
     t98Count,
+    fourKCount,
     actors: metadataIncluded || ssrMeta ? (ssrMeta ? ssrActorTotals : catalog.actorTotals) : [],
     actorTotals: metadataIncluded || ssrMeta ? (ssrMeta ? ssrActorTotals : catalog.actorTotals) : [],
     genreTotals: metadataIncluded && !opts.ssrMeta ? catalog.genreTotals : [],
@@ -1403,6 +1440,7 @@ export function movieFirstPage(catalog, code) {
       subCount: 0,
       soloCount: 0,
       t98Count: 0,
+      fourKCount: 0,
       actors: [],
       actorTotals: [],
       genreTotals: [],
@@ -1435,6 +1473,7 @@ export function movieFirstPage(catalog, code) {
     subCount: p.hasSub ? 1 : 0,
     soloCount: p.solo ? 1 : 0,
     t98Count: p.t98 ? 1 : 0,
+    fourKCount: p.fourK ? 1 : 0,
     actors: [],
     actorTotals: [],
     genreTotals: [],
