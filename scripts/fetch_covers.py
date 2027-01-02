@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import difflib
+import gzip
 import json
 import os
 import re
@@ -91,7 +92,13 @@ def _load_json(path, default=None):
         with open(path, encoding="utf-8") as fh:
             return json.load(fh)
     except FileNotFoundError:
-        return default
+        # movies.json is intentionally untracked (Pages 25 MiB limit);
+        # fall back to the tracked gzip so manual covers workflow works too.
+        try:
+            with gzip.open(path + ".gz", "rt", encoding="utf-8") as fh:
+                return json.load(fh)
+        except Exception:
+            return default
     except Exception as exc:
         print("WARN cannot read %s: %s" % (path, exc), file=sys.stderr)
         return default

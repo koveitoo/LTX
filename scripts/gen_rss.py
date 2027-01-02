@@ -13,6 +13,7 @@ RSS 只输出作品页链接与公开元数据，不包含真实下载链接；�
     LTX_RSS_LIMIT   最多输出多少条（默认 100）
 """
 
+import gzip
 import html
 import json
 import os
@@ -56,8 +57,15 @@ def day_of(ms):
 
 
 def main():
-    with open(DATA_FILE, "r", encoding="utf-8") as f:
-        data = json.load(f)
+    if os.path.isfile(DATA_FILE):
+        with open(DATA_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    else:
+        # Cloudflare Pages rejects files above 25 MiB, so the tracked source
+        # of truth is movies.json.gz.  Standalone workflows (e.g. rss.yml)
+        # do not run the sync workflow's expand step.
+        with gzip.open(DATA_FILE + ".gz", "rt", encoding="utf-8") as f:
+            data = json.load(f)
 
     items = data.get("items") or []
     latest = [

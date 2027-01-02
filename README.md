@@ -175,7 +175,7 @@ jasna-ltx/
 
 ## ⚡ 前端渐进加载（数据分片）
 
-- `data/movies.json.gz` 是入库的全量源数据压缩包；同步工作流开始时展开出 `data/movies.json` 作为构建/同步过程文件，后者不纳入 Git、也不参与 Pages 部署（避免超过 Cloudflare Pages 单文件 25 MiB 限制）。线上页面和脚本使用脱敏后的 manifest、分片与 API。
+- `data/movies.json.gz` 是入库的全量源数据压缩包；同步工作流开始时展开出 `data/movies.json` 作为构建/同步过程文件，后者不纳入 Git、也不参与 Pages 部署（避免超过 Cloudflare Pages 单文件 25 MiB 限制）。独立的 RSS / 手动封面补全工作流也会在 `movies.json` 不存在时直接回退读取 `movies.json.gz`。线上页面和脚本使用脱敏后的 manifest、分片与 API。
 - 页面首次只加载 `data/movies-manifest.json`（元数据 + 评分统计 + 演员/分类计数）和 `data/chunks/000.json`（前 600 条），立即渲染；其余 20 块在后台按顺序拉取，边到边合并并更新列表，全部完成后写入 IndexedDB 作为完整缓存。下次访问直接从 IndexedDB 秒开，只读 manifest 校验 `total` / `updated_at`。
 - 新增/更新作品后运行 `python scripts/gen_chunks.py` 重新生成 `data/movies-manifest.json` 与 `data/chunks/`；`.github/workflows/sync.yml` 的「生成前端数据分片」步骤会在每次同步后自动执行并随数据一起提交。
 - 公开资源防泄漏审计：`python scripts/audit_public_assets.py` 会检查 manifest、分片、公开映射、RSS、根目录 HTML 和 v2 页面，禁止出现真实 `ed2k://`/`magnet:?` 链接、`data-link` 原链或 RSS `enclosure`，并校验 `_routes.json` 的 `/data/*` 路由、`_headers` 的 `no-store` 和 Functions 的公开文件白名单；`.github/workflows/sync.yml` 在质量审计之后自动运行该步骤，任一检查失败即中止提交。
