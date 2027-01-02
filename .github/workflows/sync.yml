@@ -2,12 +2,14 @@ name: 自动更新 Jasna-LTX 数据
 
 on:
   # 只同步 LTX 资源：使用 liqman/ltx-catalogue 的每日全量快照做增量更新。
-  # 01:09 UTC 主采集排在 liqman 每日快照（通常 00:20–00:50 UTC）之后，
-  # 07:09、13:09、19:09 UTC 作为当日兜底。每个北京时间自然日最多自动提交一次数据
-  # （liqman/镜像/Nyaa/元数据与官方封面补全共用同一次提交），
-  # 避免频繁触发 Cloudflare 构建；新增条目必须有下载链接，并按资源指纹去重。
+  # GitHub Actions 的 schedule 事件可能延迟数小时甚至被丢弃，因此每小时
+  # 第 9 分钟唤醒一次。gate 作业先检查当前北京时间自然日是否已有自动数据提交：
+  # 有则整个采集作业跳过；没有才执行一次完整采集、构建与审计。
+  # 每个北京时间自然日最多自动提交一次数据（liqman/镜像/Nyaa/元数据与
+  # 官方封面补全共用同一次提交），避免触发 Cloudflare 多次部署；新增条目
+  # 必须有下载链接，并按资源指纹去重。
   schedule:
-    - cron: '9 1,7,13,19 * * *'
+    - cron: '9 * * * *'
   workflow_dispatch: {}
 
 permissions:
@@ -18,7 +20,52 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 检查今日是否已自动提交数据（每小时唤醒的早退检查）
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python - <<'PY'
+          from datetime import datetime, timedelta, timezone
+          import os
+          import subprocess
+
+          skip = "false"
+          if os.environ.get("EVENT_NAME", "") == "schedule":
+              last = subprocess.check_output(
+                  ["git", "log", "-1", "--format=%ct", "--grep=^chore: 同步 LTX 目录快照"],
+                  text=True,
+              ).strip()
+              tz = timezone(timedelta(hours=8))
+              today = datetime.now(tz).date()
+              if last:
+                  last_day = datetime.fromtimestamp(int(last), tz).date()
+                  if last_day == today:
+                      print(f"今日（北京时间 {today}）已有自动数据提交，跳过本轮定时采集")
+                      skip = "true"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("skip=" + skip + "\n")
+          PY
+
   sync:
+    needs: gate
+    if: needs.gate.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
