@@ -67,7 +67,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.skip != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - name: 检出仓库
         uses: actions/checkout@v4
@@ -113,16 +113,16 @@ jobs:
 
       - name: 从 JavBus 补齐缺失元数据（仅既有作品，仅填空白字段）
         continue-on-error: true
-        timeout-minutes: 6
-        run: python scripts/fill_javbus_gaps.py --limit 120 --budget 200 --gap 0.8 --try-code-url --missing-ttl 7
+        timeout-minutes: 8
+        run: python scripts/fill_javbus_gaps.py --limit 220 --budget 450 --gap 0.9 --try-code-url --missing-ttl 7
 
       - name: 应用已核验的空白字段补全（来自原站公开查询，不覆盖现有值）
         run: python scripts/apply_gap_fills.py
 
       - name: 从 JavTrailers 补齐缺失元数据（仅既有作品，仅填空白字段）
         continue-on-error: true
-        timeout-minutes: 6
-        run: python scripts/fill_javtrailers_gaps.py --limit 60 --budget 180 --gap 0.8 --missing-ttl 7
+        timeout-minutes: 7
+        run: python scripts/fill_javtrailers_gaps.py --limit 80 --budget 240 --gap 0.9 --missing-ttl 7
 
       - name: 清理占位演员（JavGuru 补全前）
         run: python scripts/clean_actors.py
