@@ -754,7 +754,7 @@ async function handleItems(method, url, request, env, body) {
       return { status: 409, data: { error: '快照已过期', reason: 'snapshotExpired' } };
     }
     const item = detailItem(catalog, code);
-    if (!item) return { status: 404, data: { error: '作品不存在', reason: 'notFound' } };
+    if (!item) return { status: 404, data: { error: '未找到该作品', reason: 'notFound' } };
     return { status: 200, data: { snapshot: catalog.snapshot, item } };
   }
   if ((url.pathname === '/api/items/batch/summary' || url.pathname === '/api/items/batch/chunk') && method === 'POST') {
@@ -768,7 +768,6 @@ async function handleItems(method, url, request, env, body) {
       const data = queryCatalog(catalog, base, await withTrendPulse(env, base, {
         batch: true,
         metadataIncluded: false,
-        ignoreBatchLimit: true,
       }));
       const normCode = (c) => String(c || '').trim().toUpperCase();
       const excluded = new Set((Array.isArray(b.excludeCodes) ? b.excludeCodes : []).map(normCode));
@@ -790,6 +789,8 @@ async function handleItems(method, url, request, env, body) {
           else unknownSize++;
           if (!addedSet.has(normCode(it.code)) && size > 0) todoBytes += size;
         }
+        const expiresAt = Date.now() + 20 * 60 * 1000;
+        const batchToken = await signPayload({ u: 'batch', s: data.snapshot, e: expiresAt });
         return {
           status: 200,
           data: {
@@ -801,26 +802,57 @@ async function handleItems(method, url, request, env, body) {
             totalBytes,
             unknownSize,
             todoBytes,
-            batchToken: data.snapshot,
+            limit: 10000,
             chunkDefault: 50,
             chunkMax: 100,
+            batchToken,
+            expiresAt,
           },
         };
       }
-      if (String(b.batchToken || '') !== String(data.snapshot || '')) {
+      const claims = await verifyPayload(String(b.batchToken || ''));
+      if (!claims || claims.u !== 'batch' || claims.s !== String(data.snapshot || '')) {
         return { status: 409, data: { error: '导出会话已过期', reason: 'snapshotExpired' } };
       }
       const chunkOffset = Math.max(0, Math.floor(Number(b.chunkOffset) || 0));
       const chunkLimit = Math.min(100, Math.max(1, Math.floor(Number(b.chunkLimit) || 50)));
-      const chunk = items.slice(chunkOffset, chunkOffset + chunkLimit);
+      const chunk = items.slice(chunkOffset, chunkOffset + chunkLimit).map((it) => {
+        const out = { code: it.code };
+        if (it.hasLink !== undefined) out.hasLink = !!it.hasLink;
+        if (it.linkId) out.linkId = it.linkId;
+        if (it.linkType) out.linkType = it.linkType;
+        if (it.size !== undefined) out.size = Number(it.size) || 0;
+        else if (it.hasLink) out.size = 0;
+        if (it.subtitle) out.subtitle = it.subtitle;
+        if (Array.isArray(it.resources) && it.resources.length > 1) out.resources = it.resources;
+        return out;
+      });
       return {
         status: 200,
-        data: { items: chunk, total: items.length, hasMore: chunkOffset + chunk.length < items.length },
+        data: {
+          snapshot: data.snapshot,
+          offset: chunkOffset,
+          limit: chunkLimit,
+          total: items.length,
+          hasMore: chunkOffset + chunk.length < items.length,
+          items: chunk,
+        },
       };
     } catch (err) {
       if (err && err.code === 'invalidQuery') return { status: 400, data: { reason: 'invalidQuery' } };
       if (err && err.code === 'snapshotExpired') return { status: 409, data: { reason: 'snapshotExpired' } };
-      if (err && err.code === 'batchTooLarge') return { status: 413, data: { reason: 'batchTooLarge' } };
+      if (err && err.code === 'batchTooLarge') {
+        const total = Number(err.total) || 0;
+        return {
+          status: 413,
+          data: {
+            error: `批量范围超出上限（当前 ${total} 部，最多 10000 部）`,
+            limit: 10000,
+            reason: 'batchTooLarge',
+            total,
+          },
+        };
+      }
       throw err;
     }
   }
@@ -860,7 +892,18 @@ async function handleItems(method, url, request, env, body) {
     } catch (err) {
       if (err && err.code === 'invalidQuery') return { status: 400, data: { reason: 'invalidQuery' } };
       if (err && err.code === 'snapshotExpired') return { status: 409, data: { reason: 'snapshotExpired' } };
-      if (err && err.code === 'batchTooLarge') return { status: 413, data: { reason: 'batchTooLarge' } };
+      if (err && err.code === 'batchTooLarge') {
+        const total = Number(err.total) || 0;
+        return {
+          status: 413,
+          data: {
+            error: `批量范围超出上限（当前 ${total} 部，最多 10000 部）`,
+            limit: 10000,
+            reason: 'batchTooLarge',
+            total,
+          },
+        };
+      }
       throw err;
     }
   }

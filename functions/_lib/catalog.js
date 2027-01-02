@@ -445,6 +445,8 @@ function pickAvatars(all, names) {
 
 function stripSsrItem(item) {
   const out = { ...item };
+  out.hasShot = !!(item && item.shot);
+  out.resourceCount = availableResourceCount(item);
   out.link = '';
   out.linkType = null;
   delete out.hasLink;
@@ -467,6 +469,8 @@ function stripItemLink(item) {
   const out = { ...item, link: '' };
   delete out.links;
   delete out.pending_links;
+  out.hasShot = !!item.shot;
+  out.resourceCount = availableResourceCount(item);
   if (Array.isArray(item.resources)) {
     const available = item.resources
       .filter((r) => r && typeof r === 'object' && typeof r.link === 'string' && r.link.trim())
@@ -485,6 +489,15 @@ function stripItemLink(item) {
   return out;
 }
 
+function availableResourceCount(item) {
+  if (!item || typeof item !== 'object') return 0;
+  const available = Array.isArray(item.resources)
+    ? item.resources.filter((r) => r && typeof r === 'object' && typeof r.link === 'string' && r.link.trim()).length
+    : 0;
+  if (available > 0) return available;
+  return (item.hasLink || item.linkId || item.linkType || (typeof item.link === 'string' && item.link.trim())) ? 1 : 0;
+}
+
 function topCounts(map, limit) {
   return [...map.entries()]
     .sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])))
@@ -497,9 +510,10 @@ function invalidQueryError() {
   return err;
 }
 
-function batchTooLargeError() {
+function batchTooLargeError(total) {
   const err = new Error('batchTooLarge');
   err.code = 'batchTooLarge';
+  err.total = Number(total) || 0;
   return err;
 }
 
@@ -1221,7 +1235,7 @@ export function queryCatalog(catalog, rawParams, opts = {}) {
   }
 
   const total = matched.length;
-  if (opts.batch && !opts.ignoreBatchLimit && total > BATCH_LIMIT) throw batchTooLargeError();
+  if (opts.batch && !opts.ignoreBatchLimit && total > BATCH_LIMIT) throw batchTooLargeError(total);
   let pageOffset = opts.batch ? 0 : q.offset;
   if (!opts.batch && q.locate) {
     const locateCode = q.locate.toUpperCase();
