@@ -162,6 +162,17 @@ export async function claimResources(request, env, body) {
   const items = Array.isArray(body && body.items) ? body.items : [];
   const claimAuth = await authUser(request, env);
   const claimUser = claimAuth ? claimAuth.user : null;
+  if (claimUser && claimUser.blocked) {
+    return {
+      status: 403,
+      data: {
+        error: '当前账号已被限制此操作',
+        reason: 'accessRestricted',
+        canBrowse: false,
+        canManageFav: false,
+      },
+    };
+  }
   const qstate = await readQuotaState(request, env, claimUser);
   const claimed = qstate.codes.slice();
   const fundedBonusCodes = qstate.bonusCodes.slice();
