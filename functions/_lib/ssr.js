@@ -208,10 +208,10 @@ function head(opts) {
 <style>${CRITICAL_CSS}</style>
 ${THEME_SCRIPT}
 ${URL_COMPAT_SCRIPT}
-  <script type="module" crossorigin src="/assets/index-DGXevK-6.js"></script>
-  <link rel="modulepreload" crossorigin href="/assets/core-BRlCxDfQ.js">
+<script type="module" crossorigin src="/assets/index-DLEoxWNX.js"></script>
+<link rel="modulepreload" crossorigin href="/assets/core-RCDe-K8t.js">
   <link rel="stylesheet" crossorigin href="/assets/core-DQBHx4KA.css">
-  <link rel="stylesheet" crossorigin href="/assets/index-B9R3pOug.css">
+<link rel="stylesheet" crossorigin href="/assets/index-B9Np6hh0.css">
 <style id="ltx-ssr-css">${ssrCss}</style>
 </head>
 <body>

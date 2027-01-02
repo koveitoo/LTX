@@ -1221,7 +1221,7 @@ export function queryCatalog(catalog, rawParams, opts = {}) {
   }
 
   const total = matched.length;
-  if (opts.batch && total > BATCH_LIMIT) throw batchTooLargeError();
+  if (opts.batch && !opts.ignoreBatchLimit && total > BATCH_LIMIT) throw batchTooLargeError();
   let pageOffset = opts.batch ? 0 : q.offset;
   if (!opts.batch && q.locate) {
     const locateCode = q.locate.toUpperCase();
@@ -1433,6 +1433,11 @@ export function movieFirstPage(catalog, code) {
 
 export function findItem(catalog, code) {
   return catalog.byCode.get(String(code || '').toUpperCase()) || null;
+}
+
+export function detailItem(catalog, code) {
+  const hit = catalog.byCode.get(String(code || '').toUpperCase());
+  return hit ? stripItemLink(hit.item) : null;
 }
 
 export function relatedItems(catalog, code, limit = 12) {

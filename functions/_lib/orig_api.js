@@ -11,7 +11,7 @@
  * submissions and feedback use the LTX_KV binding when available.
  */
 
-import { loadCatalog, queryCatalog, batchItems, catalogSummary, findItem, loadPublicLists, requestedTrendWindow } from './catalog.js';
+import { loadCatalog, queryCatalog, batchItems, catalogSummary, findItem, detailItem, loadPublicLists, requestedTrendWindow } from './catalog.js';
 import { foldHan } from './han-variants.js';
 
 const PROTOCOL = 'ltx-api-response-v1';
@@ -735,6 +735,84 @@ async function withTrendPulse(env, rawParams, opts) {
 
 async function handleItems(method, url, request, env, body) {
   const catalog = await loadCatalog(env, request);
+  if (url.pathname === '/api/items/detail' && method === 'POST') {
+    const p = body && typeof body === 'object' ? body : {};
+    const code = String(p.code == null ? '' : p.code).trim().toUpperCase();
+    if (!code) return { status: 400, data: { error: '参数错误', reason: 'invalidQuery' } };
+    if (p.snapshot !== undefined && p.snapshot !== null && String(p.snapshot) !== String(catalog.snapshot)) {
+      return { status: 409, data: { error: '快照已过期', reason: 'snapshotExpired' } };
+    }
+    const item = detailItem(catalog, code);
+    if (!item) return { status: 404, data: { error: '作品不存在', reason: 'notFound' } };
+    return { status: 200, data: { snapshot: catalog.snapshot, item } };
+  }
+  if ((url.pathname === '/api/items/batch/summary' || url.pathname === '/api/items/batch/chunk') && method === 'POST') {
+    const b = body && typeof body === 'object' ? body : {};
+    const base = {};
+    for (const [k, v] of Object.entries(b)) {
+      if (k === 'addedCodes' || k === 'excludeCodes' || k === 'linksOnly' || k === 'batchToken' || k === 'chunkOffset' || k === 'chunkLimit') continue;
+      base[k] = v;
+    }
+    try {
+      const data = queryCatalog(catalog, base, await withTrendPulse(env, base, {
+        batch: true,
+        metadataIncluded: false,
+        ignoreBatchLimit: true,
+      }));
+      const normCode = (c) => String(c || '').trim().toUpperCase();
+      const excluded = new Set((Array.isArray(b.excludeCodes) ? b.excludeCodes : []).map(normCode));
+      const addedSet = new Set((Array.isArray(b.addedCodes) ? b.addedCodes : []).map(normCode));
+      let items = data.items || [];
+      if (excluded.size) items = items.filter((it) => !excluded.has(normCode(it.code)));
+      const hasLink = (it) => !!(it && (it.linkId || it.linkName || it.linkType || it.link || it.hasLink));
+      if (b.linksOnly) items = items.filter(hasLink);
+      if (url.pathname === '/api/items/batch/summary') {
+        const available = items.filter(hasLink).length;
+        const added = items.filter((it) => hasLink(it) && addedSet.has(normCode(it.code))).length;
+        let totalBytes = 0;
+        let todoBytes = 0;
+        let unknownSize = 0;
+        for (const it of items) {
+          if (!hasLink(it)) continue;
+          const size = Number(it.size) || 0;
+          if (size > 0) totalBytes += size;
+          else unknownSize++;
+          if (!addedSet.has(normCode(it.code)) && size > 0) todoBytes += size;
+        }
+        return {
+          status: 200,
+          data: {
+            snapshot: data.snapshot,
+            total: items.length,
+            available,
+            added,
+            todo: Math.max(0, available - added),
+            totalBytes,
+            unknownSize,
+            todoBytes,
+            batchToken: data.snapshot,
+            chunkDefault: 50,
+            chunkMax: 100,
+          },
+        };
+      }
+      if (String(b.batchToken || '') !== String(data.snapshot || '')) {
+        return { status: 409, data: { error: '导出会话已过期', reason: 'snapshotExpired' } };
+      }
+      const chunkOffset = Math.max(0, Math.floor(Number(b.chunkOffset) || 0));
+      const chunkLimit = Math.min(100, Math.max(1, Math.floor(Number(b.chunkLimit) || 50)));
+      const chunk = items.slice(chunkOffset, chunkOffset + chunkLimit);
+      return {
+        status: 200,
+        data: { items: chunk, total: items.length, hasMore: chunkOffset + chunk.length < items.length },
+      };
+    } catch (err) {
+      if (err && err.code === 'invalidQuery') return { status: 400, data: { reason: 'invalidQuery' } };
+      if (err && err.code === 'snapshotExpired') return { status: 409, data: { reason: 'snapshotExpired' } };
+      if (err && err.code === 'batchTooLarge') return { status: 413, data: { reason: 'batchTooLarge' } };
+      throw err;
+    }
+  }
   if (url.pathname === '/api/items' && method === 'GET') {
     const params = Object.fromEntries(url.searchParams.entries());
     if (params.limit !== undefined) params.limit = Number(params.limit);
@@ -947,6 +1025,7 @@ async function releaseCommentScoreSlot(env, item) {
 
 function commentPublic(v, client, authUid, author) {
   const liked = normalizeCommentLikers(v.liked);
+  const disliked = normalizeCommentLikers(v.disliked);
   const ts = typeof v.created_at === 'number' ? v.created_at : (Number.isFinite(Date.parse(v.created_at)) ? Date.parse(v.created_at) : Date.now());
   const hasAuthor = !!(v.authorUid && author);
   const ownByAccount = !!(authUid && v.authorUid && v.authorUid === authUid);
@@ -960,6 +1039,8 @@ function commentPublic(v, client, authUid, author) {
     mine: ownByAccount || ownByClient,
     likes: liked.length,
     liked: commentHasLiked(liked, client, authUid),
+    dislikes: disliked.length,
+    disliked: commentHasLiked(disliked, client, authUid),
   };
   const authorName = hasAuthor ? String(author.displayName || '') : String(v.authorName || '');
   if (authorName) out.authorName = authorName;
@@ -988,12 +1069,13 @@ async function handleComments(method, url, request, env, body) {
   const commentWrite = method === 'POST' && (
     url.pathname === '/api/comments' ||
     url.pathname === '/api/comments/like' ||
+    url.pathname === '/api/comments/dislike' ||
     url.pathname === '/api/comments/remove'
   );
   if (commentWrite && !commentWriteOriginOk(request, url)) {
     return { status: 403, data: { error: '页面已过期，请刷新', reason: 'origin' } };
   }
-  if ((url.pathname === '/api/comments' || url.pathname === '/api/comments/like') && method === 'POST') {
+  if ((url.pathname === '/api/comments' || url.pathname === '/api/comments/like' || url.pathname === '/api/comments/dislike') && method === 'POST') {
     const blockedComment = blockedAccountResponse(account);
     if (blockedComment) return blockedComment;
   }
@@ -1110,8 +1192,10 @@ async function handleComments(method, url, request, env, body) {
       body: text,
       client,
       liked: [],
+      disliked: [],
       scoredLikers: [],
       likes: 0,
+      dislikes: 0,
       baseScored: false,
       created_at: now,
     };
@@ -1150,57 +1234,52 @@ async function handleComments(method, url, request, env, body) {
     } catch (_) {}
     return { status: 200, data: commentPublic(item, client, accountUid, authorView) };
   }
-  if (url.pathname === '/api/comments/like' && method === 'POST') {
+  if ((url.pathname === '/api/comments/like' || url.pathname === '/api/comments/dislike') && method === 'POST') {
     const b = body || {};
     const id = String(b.id == null ? '' : b.id).trim();
     const client = str(b.client, 128) || 'anon';
+    const isDislike = url.pathname === '/api/comments/dislike';
     const likeDayInfo = quotaDayInfo(Date.now());
     const likeIpKey = 'clikeip:' + clientIpOf(request) + ':' + likeDayInfo.day;
     const likeIpMax = commentEnvInt(env, 'COMMENT_LIKE_IP_DAILY_MAX', COMMENT_LIKE_IP_DAILY_MAX);
     if (!/^[0-9]{1,20}$/.test(id)) return { status: 400, data: { error: '评论 ID 无效', reason: 'id' } };
-    if (!KV) return { status: 200, data: { id: Number(id), likes: 0, liked: !!b.like } };
+    if (!KV) return { status: 200, data: { id: Number(id), likes: 0, liked: isDislike ? false : !!b.like, dislikes: 0, disliked: isDislike ? !!b.dislike : false } };
     const fullKey = await KV.get('idx:comment:' + id);
     if (!fullKey) return { status: 404, data: { error: '评论不存在或已删除', reason: 'gone' } };
     const item = await KV.get(fullKey, 'json');
     if (!item) return { status: 404, data: { error: '评论不存在或已删除', reason: 'gone' } };
     const authorUid = String(item.authorUid || '');
-    if (b.like && ((authorUid && accountUid && authorUid === accountUid) || (item.client && item.client === client))) {
-      return { status: 403, data: { error: '不能给自己点赞', reason: 'own' } };
-    }
     const liked = normalizeCommentLikers(item.liked);
+    const disliked = normalizeCommentLikers(item.disliked);
     const scored = normalizeCommentLikers(item.scoredLikers);
     const clientKey = commentLikerKey(client, '');
     const accountKey = commentLikerKey(client, accountUid);
-    let added = false;
-    if (b.like) {
-      if (accountUid) {
-        if (liked.indexOf(accountKey) === -1) {
-          const gi = liked.indexOf(clientKey);
-          if (gi !== -1) {
-            liked[gi] = accountKey;
-            const si = scored.indexOf(clientKey);
-            if (si !== -1) scored[si] = accountKey;
-          } else {
-            liked.push(accountKey);
-            added = true;
-          }
-        }
-      } else if (liked.indexOf(clientKey) === -1) {
-        liked.push(clientKey);
-        added = true;
-      }
-    } else {
-      const targets = accountUid ? [accountKey, clientKey] : [clientKey];
-      for (const key of targets) {
-        const li = liked.indexOf(key);
-        if (li !== -1) liked.splice(li, 1);
+    const isOwnComment = !!((authorUid && accountUid && authorUid === accountUid) || (item.client && item.client === client));
+    const voteKey = accountUid ? accountKey : clientKey;
+    const isOn = isDislike ? !!b.dislike : !!b.like;
+    if (isOn && isOwnComment) {
+      return { status: 403, data: { error: isDislike ? '不能给自己踩' : '不能给自己点赞', reason: 'own' } };
+    }
+    const removeKey = (arr, key) => {
+      const i = arr.indexOf(key);
+      if (i !== -1) arr.splice(i, 1);
+    };
+    const removeLikedKeys = async (keys) => {
+      for (const key of keys) {
+        removeKey(liked, key);
         const si = scored.indexOf(key);
         if (si !== -1) {
           scored.splice(si, 1);
           if (authorUid) await adjustCommentAuthorScore(env, authorUid, -0.5);
         }
       }
-    }
+    };
+    const removeDislikedKeys = (keys) => {
+      for (const key of keys) removeKey(disliked, key);
+    };
+    const hasVote = (arr) => accountUid ? arr.indexOf(accountKey) !== -1 : arr.indexOf(clientKey) !== -1;
+    const hasAnyVote = (arr) => hasVote(arr) || !!(accountUid && arr.indexOf(clientKey) !== -1);
+    const added = isOn && !(isDislike ? hasAnyVote(disliked) : hasAnyVote(liked));
     let likeIpUsed = 0;
     if (added) {
       try { likeIpUsed = Number(await KV.get(likeIpKey)) || 0; } catch (_) {}
@@ -1208,14 +1287,39 @@ async function handleComments(method, url, request, env, body) {
         return {
           status: 429,
           data: {
-            error: '当前网络点赞已达上限',
+            error: isDislike ? '当前网络投票已达上限' : '当前网络点赞已达上限',
             reason: 'likeIp',
             retryAfter: Math.max(1, Math.ceil((likeDayInfo.resetAt - Date.now()) / 1000)),
           },
         };
       }
     }
-    if (added && authorUid && commentBodyLength(item.body) >= 15 && scored.length < 100) {
+    const targets = accountUid ? [accountKey, clientKey] : [clientKey];
+    if (isDislike) {
+      if (isOn) {
+        await removeLikedKeys(targets);
+        if (!hasVote(disliked)) {
+          const gi = accountUid ? disliked.indexOf(clientKey) : -1;
+          if (accountUid && gi !== -1 && disliked.indexOf(accountKey) === -1) disliked[gi] = accountKey;
+          else disliked.push(voteKey);
+        }
+      } else {
+        removeDislikedKeys(targets);
+      }
+    } else if (isOn) {
+      removeDislikedKeys(targets);
+      if (!hasVote(liked)) {
+        const gi = accountUid ? liked.indexOf(clientKey) : -1;
+        if (accountUid && gi !== -1 && liked.indexOf(accountKey) === -1) {
+          liked[gi] = accountKey;
+          const si = scored.indexOf(clientKey);
+          if (si !== -1) scored[si] = accountKey;
+        } else liked.push(voteKey);
+      }
+    } else {
+      await removeLikedKeys(targets);
+    }
+    if (!isDislike && added && authorUid && commentBodyLength(item.body) >= 15 && scored.length < 100) {
       const newKey = accountKey || clientKey;
       if (liked.indexOf(newKey) !== -1 && scored.indexOf(newKey) === -1) {
         const author = await readUser(env, authorUid);
@@ -1227,13 +1331,15 @@ async function handleComments(method, url, request, env, body) {
       }
     }
     item.liked = liked;
+    item.disliked = disliked;
     item.scoredLikers = scored;
     item.likes = liked.length;
+    item.dislikes = disliked.length;
     await kvPut(KV, fullKey, JSON.stringify(item));
     if (added) {
       try { await kvPut(KV, likeIpKey, String(likeIpUsed + 1), { expirationTtl: 172800 }); } catch (_) {}
     }
-    return { status: 200, data: { id: item.id, likes: item.likes, liked: commentHasLiked(liked, client, accountUid) } };
+    return { status: 200, data: { id: item.id, likes: item.likes, liked: commentHasLiked(liked, client, accountUid), dislikes: item.dislikes, disliked: commentHasLiked(disliked, client, accountUid) } };
   }
   if (url.pathname === '/api/comments/remove' && method === 'POST') {
     const b = body || {};
@@ -1465,6 +1571,46 @@ function parseSubmissionLink(value, explicitCode, knownKeys) {
   const code = explicit || pickSubmissionCode(text, knownKeys);
   if (!code) return null;
   return { link, code, codeKey: submissionCodeKey(code), fingerprint, kind, size };
+}
+
+function submissionLinkName(link, kind) {
+  const s = String(link || '');
+  if (kind === 'ed2k') {
+    const parts = s.split('|');
+    return str(parts[2] || '', 300);
+  }
+  if (kind === 'magnet') {
+    try {
+      const params = new URLSearchParams(s.slice(s.indexOf('?') + 1));
+      return str(params.get('dn') || '', 300);
+    } catch (_) {}
+  }
+  return '';
+}
+
+function submissionHistoryView(record, catalog) {
+  const parsed = parseSubmissionLink(record.link, record.code, null) || {};
+  const code = String(record.code || parsed.code || '').toUpperCase();
+  let title = String(record.title || '');
+  if (!title && catalog) {
+    const hit = catalog.byCode.get(code);
+    const item = hit && hit.item ? hit.item : null;
+    title = str((item && (item.title_zh || item.title)) || '', 300);
+  }
+  const createdMs = Date.parse(record.created_at);
+  const resolvedMs = Date.parse(record.reviewed_at || record.resolved_at || '');
+  const status = String(record.status || 'pending');
+  return {
+    id: record.id,
+    code,
+    status,
+    created_at: Number.isFinite(createdMs) ? createdMs : Date.now(),
+    resolved_at: Number.isFinite(resolvedMs) ? resolvedMs : 0,
+    title,
+    link_type: String(record.link_type || record.kind || parsed.kind || ''),
+    size: Math.max(0, Number(record.size != null ? record.size : parsed.size) || 0),
+    name: String(record.name || submissionLinkName(record.link, record.kind || parsed.kind) || ''),
+  };
 }
 
 function submissionCatalogIndex(catalog) {
@@ -1723,6 +1869,57 @@ async function checkSubmissionRateLimit(env, request, user, submitted) {
 }
 
 async function handleSubmissions(method, url, request, env, body) {
+  if (url.pathname === '/api/submissions/mine' && method === 'GET') {
+    const KV = env && env.LTX_KV;
+    const empty = { items: [], total: 0, counts: { all: 0, pending: 0, approved: 0, rejected: 0 } };
+    if (!KV) return { status: 200, data: empty };
+    let authNow = null;
+    try { authNow = await authUser(request, env); } catch (_) {}
+    const account = authNow && authNow.user ? authNow.user : null;
+    const accountUid = account ? String(account.uid || '') : '';
+    const client = str(url.searchParams.get('client') || '', 128);
+    if (!accountUid && !client) return { status: 200, data: empty };
+    const statusParam = String(url.searchParams.get('status') || 'all').toLowerCase();
+    if (!['all', 'pending', 'approved', 'rejected'].includes(statusParam)) {
+      return { status: 400, data: { error: '状态参数无效', reason: 'invalidQuery' } };
+    }
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(url.searchParams.get('limit')) || 20)));
+    const offset = Math.max(0, Math.floor(Number(url.searchParams.get('offset')) || 0));
+    let catalog = null;
+    try { catalog = await loadCatalog(env, request); } catch (_) {}
+    let keys = [];
+    try { keys = await listKeys(KV, 'submission:'); } catch (_) { keys = []; }
+    const own = [];
+    for (const key of keys) {
+      let rec = null;
+      try { rec = await KV.get(key, 'json'); } catch (_) {}
+      if (!rec || typeof rec !== 'object') continue;
+      const ownerOk = rec.authorUid ? (accountUid && String(rec.authorUid) === accountUid) : (client && String(rec.client || '') === client);
+      if (!ownerOk) continue;
+      own.push(rec);
+    }
+    const counts = { all: own.length, pending: 0, approved: 0, rejected: 0 };
+    const approvedStatuses = new Set(['approved', 'auto']);
+    const rejectedStatuses = new Set(['rejected', 'removed']);
+    for (const rec of own) {
+      const status = String(rec.status || 'pending');
+      if (status === 'pending') counts.pending++;
+      else if (approvedStatuses.has(status)) counts.approved++;
+      else if (rejectedStatuses.has(status)) counts.rejected++;
+    }
+    const filtered = own.filter((rec) => {
+      const status = String(rec.status || 'pending');
+      if (statusParam === 'all') return true;
+      if (statusParam === 'pending') return status === 'pending';
+      if (statusParam === 'approved') return approvedStatuses.has(status);
+      return rejectedStatuses.has(status);
+    });
+    const views = filtered
+      .map((rec) => submissionHistoryView(rec, catalog))
+      .sort((a, b) => b.created_at - a.created_at);
+    const items = views.slice(offset, offset + limit);
+    return { status: 200, data: { items, total: views.length, counts } };
+  }
   if (!(url.pathname === '/api/submissions' && method === 'POST')) return null;
   const KV = env && env.LTX_KV;
   const b = body && typeof body === 'object' ? body : {};
@@ -1844,7 +2041,12 @@ async function handleSubmissions(method, url, request, env, body) {
       status: 'pending',
       creditApplied: !!authorUid,
       created_at: nowIso,
+      link_type: parsed.kind,
+      size: parsed.size == null ? 0 : parsed.size,
+      name: submissionLinkName(parsed.link, parsed.kind),
     };
+    const titleSource = catalogItem && catalogItem.item ? (catalogItem.item.title_zh || catalogItem.item.title) : '';
+    if (titleSource) record.title = str(titleSource, 300);
     if (authorUid) {
       record.authorUid = authorUid;
       record.authorName = authorName;
@@ -2018,7 +2220,7 @@ async function handleFeedback(method, url, request, env, body) {
       counts[r.link] = (counts[r.link] || 0) + 1;
       if (client && r.client === client && reported.indexOf(r.link) === -1) reported.push(r.link);
     }
-    return { counts, reported };
+    return { counts, reported, submitted: reported };
   };
   const FEEDBACK_BROKEN_GRACE_MS = 72 * 60 * 60 * 1000;
   const feedbackResourceAddedAt = (item, key) => {
@@ -2046,7 +2248,7 @@ async function handleFeedback(method, url, request, env, body) {
       try { rec = await KV.get('linkfb:' + rawCode, 'json'); } catch (_) {}
     }
     const summary = summarizeLinkFeedback(rec, client);
-    return { status: 200, data: { code: rawCode, counts: summary.counts, reported: summary.reported } };
+    return { status: 200, data: { code: rawCode, counts: summary.counts, reported: summary.reported, submitted: summary.reported } };
   }
 
   if (url.pathname === '/api/feedback/link-cancel' && method === 'POST') {
@@ -2069,7 +2271,7 @@ async function handleFeedback(method, url, request, env, body) {
       try { await KV.put('linkfb:' + code, JSON.stringify(rec)); } catch (_) {}
     }
     const summary = summarizeLinkFeedback(rec, client);
-    return { status: 200, data: { ok: true, code, counts: summary.counts, reported: summary.reported } };
+    return { status: 200, data: { ok: true, code, counts: summary.counts, reported: summary.reported, submitted: summary.reported } };
   }
 
   if (url.pathname === '/api/feedback' && method === 'POST') {
@@ -2123,10 +2325,6 @@ async function handleFeedback(method, url, request, env, body) {
         : null;
       if (!rec || !Array.isArray(rec.reports)) rec = { reports: [] };
       const scoredUids = Array.isArray(rec.scoredUids) ? rec.scoredUids.slice() : [];
-      if (authorUid && scoredUids.indexOf(authorUid) !== -1) {
-        const summary = summarizeLinkFeedback(rec, client);
-        return { status: 409, data: { error: '已反馈过该作品', reason: 'duplicate', code, counts: summary.counts, reported: summary.reported } };
-      }
       const already = new Set(
         rec.reports
           .filter((r) => r && (r.client === client || (!!authorUid && r.authorUid === authorUid)))
@@ -2134,17 +2332,19 @@ async function handleFeedback(method, url, request, env, body) {
       );
       if (links.some((l) => already.has(l))) {
         const summary = summarizeLinkFeedback(rec, client);
-        return { status: 409, data: { error: '已反馈过该链接异常', reason: 'duplicate', code, counts: summary.counts, reported: summary.reported } };
+        return { status: 409, data: { error: '已反馈过该链接异常', reason: 'duplicate', code, counts: summary.counts, reported: summary.reported, submitted: summary.reported } };
       }
       const freshLinks = [...new Set(links)].filter((l) => !already.has(l));
       if (!freshLinks.length) {
         const summary = summarizeLinkFeedback(rec, client);
-        return { status: 409, data: { error: '已反馈过该链接异常', reason: 'duplicate', code, counts: summary.counts, reported: summary.reported } };
+        return { status: 409, data: { error: '已反馈过该链接异常', reason: 'duplicate', code, counts: summary.counts, reported: summary.reported, submitted: summary.reported } };
       }
       const now = Date.now();
-      for (const link of freshLinks) rec.reports.push({ link, client, ts: now, ...(authorUid ? { authorUid } : {}) });
+      const tag = str(b.tag, 200);
+      for (const link of freshLinks) rec.reports.push({ link, client, ts: now, ...(tag ? { tag } : {}), ...(authorUid ? { authorUid } : {}) });
       if (rec.reports.length > 2000) rec.reports = rec.reports.slice(-2000);
-      if (authorUid) scoredUids.push(authorUid);
+      const firstAuthorFeedback = !!authorUid && scoredUids.indexOf(authorUid) === -1;
+      if (firstAuthorFeedback) scoredUids.push(authorUid);
       rec.scoredUids = scoredUids;
       const note = str(b.note || b.body || b.message, 2000);
       const evidence = [];
@@ -2168,7 +2368,7 @@ async function handleFeedback(method, url, request, env, body) {
         client,
         status: 'pending',
         created_at: new Date(now).toISOString(),
-        ...(authorUid ? { authorUid, authorName, creditApplied: true } : {}),
+        ...(authorUid ? { authorUid, authorName, creditApplied: firstAuthorFeedback } : {}),
       };
       if (KV) {
         let wroteLinkfb = false;
@@ -2182,7 +2382,7 @@ async function handleFeedback(method, url, request, env, body) {
           await kvPut(KV, 'linkfb:' + code, JSON.stringify(rec));
           wroteLinkfb = true;
           await kvPut(KV, 'feedback:' + id, JSON.stringify(record));
-          if (authorUid) {
+          if (authorUid && firstAuthorFeedback) {
             const credited = await adjustUserContribution(env, authorUid, { score: 2, counts: { feedback: 1 } });
             if (!credited) throw new Error('account not found');
           }
@@ -2193,7 +2393,7 @@ async function handleFeedback(method, url, request, env, body) {
         }
       }
       const summary = summarizeLinkFeedback(rec, client);
-      return { status: 200, data: { ok: true, code, id, counts: summary.counts, reported: summary.reported } };
+      return { status: 200, data: { ok: true, code, id, counts: summary.counts, reported: summary.reported, submitted: summary.reported } };
     }
     const id = Date.now();
     const item = {
