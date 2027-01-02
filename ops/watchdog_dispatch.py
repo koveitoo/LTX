@@ -3,9 +3,11 @@
 
 GitHub Actions `schedule` delivery for this repository has repeatedly been
 delayed by many hours or skipped.  This watchdog is meant to be started by
-Windows Task Scheduler on the user's machine: if today's (UTC+8) automatic
-dataset commit is missing and no sync workflow is currently running, it sends
-a `workflow_dispatch` to the site's own GitHub workflow.  The workflow still
+Windows Task Scheduler on the user's machine.  It waits until 09:00 Beijing
+time so the first successful run of a day follows liqman's daily snapshot
+(normally 00:20-00:50 UTC, 08:20-08:50 Beijing).  If today's (UTC+8) automatic
+dataset commit is still missing and no sync workflow is running, it sends a
+`workflow_dispatch` to the site's own GitHub workflow.  The workflow still
 owns all collection, validation, audit and deployment work.
 """
 from __future__ import annotations
@@ -26,6 +28,7 @@ WORKFLOW = "sync.yml"
 GIT = r"C:\Program Files\Git\cmd\git.exe"
 TZ = dt.timezone(dt.timedelta(hours=8))
 AUTO_COMMIT_PREFIX = "chore: 同步 LTX 目录快照"
+SYNC_WINDOW_START_HOUR = 9
 ACTIVE_STATUSES = {"queued", "in_progress", "waiting", "requested", "pending"}
 PROXY_URL = "http://127.0.0.1:7897"
 
@@ -114,8 +117,14 @@ def beijing_date(iso_utc: str) -> str:
     return dt.datetime.fromisoformat(stamp).astimezone(TZ).date().isoformat()
 
 
-def decide(token: str, today: str) -> tuple[str, str]:
+def decide(token: str, today: str, now: dt.datetime | None = None) -> tuple[str, str]:
     """Return ('skip', reason) or ('dispatch', reason)."""
+    now_bj = (now or dt.datetime.now(TZ)).astimezone(TZ)
+    if now_bj.hour < SYNC_WINDOW_START_HOUR:
+        return "skip", (
+            f"before daily sync window (Beijing {now_bj:%H:%M}, "
+            f"earliest {SYNC_WINDOW_START_HOUR:02d}:00)"
+        )
     runs, _ = api_json(
         "GET", f"/repos/{REPO}/actions/workflows/{WORKFLOW}/runs?per_page=20", token
     )
@@ -135,10 +144,11 @@ def decide(token: str, today: str) -> tuple[str, str]:
 
 
 def main() -> int:
-    today = beijing_today()
+    now = dt.datetime.now(TZ)
+    today = now.date().isoformat()
     try:
         token = github_token()
-        action, reason = decide(token, today)
+        action, reason = decide(token, today, now)
         log(f"decision={action} beijing_date={today}: {reason}")
         if action == "skip":
             return 0

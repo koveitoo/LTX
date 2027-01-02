@@ -33,7 +33,7 @@
 | 用户手动提供的 `LTX-图片包`（离线图片目录，约 21GB） | 为现有作品补充缺失的封面、长截图与头像 | `scripts/import_ltx_image_pack.py`：默认 dry-run，`--apply` 才写入并备份；只填 `cover`/`shot` 为空的条目和未收录的头像名，按规范化番号与旧式数字前缀别名匹配（如 `420STH-136`→`STH-136`），**不覆盖已有图片**；图片转成 WebP 并写入带内容哈希的文件名，存放在 `img/pack/{covers,shots,avatars}/`（可用静态路径直接访问），不把 21GB 原包放进仓库。本次仅导入目录实际缺失的 664 张封面、7 张长截图、19 个额外头像（合计约 43MB），未匹配的 522 张封面和 2,655 张截图保持原样。原版 Vue 前端使用 `new URL()` 校验图片地址，根相对路径会被丢弃并回退外部图源；已在 `index.html` 与 SSR 头部注入仅针对单斜杠根相对地址的 `URL` 兼容补丁，使导入的本地封面、长截图和头像在水合后仍正常显示（浏览器回归通过，无 console error）。 |
 
 
-同步任务由 `.github/workflows/sync.yml` 在 GitHub Actions 每小时第 9 分钟唤醒一次。由于 GitHub 的 `schedule` 事件可能延迟数小时甚至被丢弃，工作流先用一个只检出仓库的 `gate` 作业检查当前北京时间自然日是否已有自动数据提交：已有则跳过整轮采集；没有才执行一次完整采集、构建与审计。每个北京时间自然日最多自动提交一次数据，已提交过则后续巡检直接跳过；手动 `workflow_dispatch` 可绕过早退检查做排查，但提交步骤仍受每日一次提交保护，避免重复触发 Cloudflare 部署。liqman 每日快照发布（通常 UTC 00:20–00:50）之后，下一次整点巡检会带回当天新增；其余时段仅唤醒检查、不产生数据提交。官方封面补全（`scripts/fetch_covers.py --missing`）也作为该工作流的一步运行，写入的封面映射与目录数据一起提交；不再单独定时运行，避免额外触发 Cloudflare 部署。运行日志会输出 liqman、sukebei、JavDB、JavBus、JavTrailers、JavGuru 等公开采集源的 IPv4 可达性诊断。sukebei LTX 补链、公开 JavDB / JavBus / JavTrailers / JavGuru 与字幕/截图回填均按时间预算限量运行，失败不会阻断主数据同步。JavDB 只匿名访问公开页面，不使用账号 Cookie。每次构建前由 `scripts/audit_catalog.py` 校验硬性规则（全部有链、无重复番号/指纹、无坏题材、无占位封面），审计不通过时工作流不会提交目录。若 GitHub `schedule` 长时间未触发，可由本机计划任务调用 `ops/watchdog_dispatch.py`（见 `ops/README.md`）兜底发送 `workflow_dispatch`：只检查当天是否已有自动数据提交，不直接修改数据；实际采集、构建、审计与部署仍全部在云端工作流完成。
+同步任务由 `.github/workflows/sync.yml` 在 GitHub Actions 每小时第 9 分钟唤醒一次。由于 GitHub 的 `schedule` 事件可能延迟数小时甚至被丢弃，工作流先用一个只检出仓库的 `gate` 作业检查采集时机：北京时间 09:00 前只唤醒不采集（liqman 每日快照通常在北京时间 08:20–08:50 发布，避免此前早跑占用当天唯一的自动提交额度）；09:00 后若当前北京时间自然日已有自动数据提交则跳过整轮采集，没有才执行一次完整采集、构建与审计。每个北京时间自然日最多自动提交一次数据，已提交过则后续巡检直接跳过；手动 `workflow_dispatch` 可绕过早退检查做排查，但提交步骤仍受每日一次提交保护，避免重复触发 Cloudflare 部署。liqman 每日快照发布（通常 UTC 00:20–00:50，即北京时间 08:20–08:50）之后，09:00 后的首个可执行巡检（定时槽位 09:09）会带回当天新增；09:00 前只唤醒检查、不采集，也不产生数据提交。官方封面补全（`scripts/fetch_covers.py --missing`）也作为该工作流的一步运行，写入的封面映射与目录数据一起提交；不再单独定时运行，避免额外触发 Cloudflare 部署。运行日志会输出 liqman、sukebei、JavDB、JavBus、JavTrailers、JavGuru 等公开采集源的 IPv4 可达性诊断。sukebei LTX 补链、公开 JavDB / JavBus / JavTrailers / JavGuru 与字幕/截图回填均按时间预算限量运行，失败不会阻断主数据同步。JavDB 只匿名访问公开页面，不使用账号 Cookie。每次构建前由 `scripts/audit_catalog.py` 校验硬性规则（全部有链、无重复番号/指纹、无坏题材、无占位封面），审计不通过时工作流不会提交目录。若 GitHub `schedule` 长时间未触发，可由本机计划任务调用 `ops/watchdog_dispatch.py`（见 `ops/README.md`）兜底发送 `workflow_dispatch`：只在每天北京时间 09:00 后、当天尚无自动数据提交且没有运行中的工作流时发送，不直接修改数据；实际采集、构建、审计与部署仍全部在云端工作流完成。
 
 > 渠道准入核验：`qiucx/my-ltx-hub` 的 133 条新增作品经 sukebei 种子标题核验为普通 JAV（`[Reducing Mosaic]`/`[FHD]`/WEB-DL 等，无 LTX 标识），已拒绝新增；`Keylee1989/avplay-plus` 中 4,260 条 LTX 标记资源与现有目录的番号和 ed2k 指纹完全重复，无新增。无链接或非 LTX 资源一律不入库。
 
@@ -96,7 +96,7 @@
    - 直连 **Aria2 RPC**、**115 云下载**。
 4. **全自动云端同步（无需手动干预）**：
 - 主数据来自 LTX 每日全量快照，多镜像补充元数据，JavDB / JavBus / JavTrailers / JavGuru / SubtitleCat / JavFree 按预算补齐空白字段，官方无水印封面也由同一工作流的 `fetch_covers.py` 一并补齐（只填空白映射）。
-- 内置 `.github/workflows/sync.yml`，在 GitHub Actions 云端**每小时唤醒自动巡检**（当北京时间自然日尚无自动数据提交时才执行完整采集；每个北京时间自然日最多提交一次数据），减少 GitHub 定时事件延迟/丢失造成的漏更新，新资源去重入库后自动重建分片并触发 Cloudflare 部署；同一自然日不重复提交/部署。
+- 内置 `.github/workflows/sync.yml`，在 GitHub Actions 云端**每小时唤醒自动巡检**（北京时间 09:00 后才允许完整采集，且当北京时间自然日尚无自动数据提交时才执行；每个北京时间自然日最多提交一次数据），减少 GitHub 定时事件延迟/丢失造成的漏更新，新资源去重入库后自动重建分片并触发 Cloudflare 部署；同一自然日不重复提交/部署。
 
 ---
 
@@ -117,7 +117,7 @@ jasna-ltx/
 │   └── sync.js                 # 全自动数据更新同步引擎
 ├── .github/
 │   └── workflows/
-│       └── sync.yml            # GitHub Actions 云端定时作业（每小时唤醒，每日最多提交部署一次）
+│       └── sync.yml            # GitHub Actions 云端定时作业（每小时唤醒；北京09:00后且当日未提交才采集）
 ├── wrangler.toml               # Cloudflare Pages 配置文件
 └── README.md
 ```
@@ -153,7 +153,7 @@ jasna-ltx/
 ### 第三步：享受全自动同步
 
 - 从此之后，**你完全不需要任何手动操作**！
-- 位于 `.github/workflows/sync.yml` 的 GitHub 定时机器人每小时第 9 分钟唤醒一次并先做当日自动提交检查：当前北京时间自然日已有自动数据提交就直接跳过；没有才运行数据同步、目录构建和质量审计脚本。每个北京时间自然日最多自动提交并部署一次，既减少 GitHub 定时事件延迟或丢失造成的漏更新，也避免重复消耗 Cloudflare 次数。
+- 位于 `.github/workflows/sync.yml` 的 GitHub 定时机器人每小时第 9 分钟唤醒一次并先做采集时机检查：北京时间 09:00 前只唤醒不采集；09:00 后当前北京时间自然日已有自动数据提交就直接跳过；没有才运行数据同步、目录构建和质量审计脚本。这样能等到 liqman 每日快照（北京时间 08:20–08:50 发布）到位后再采集，并且每个北京时间自然日最多自动提交并部署一次，既减少 GitHub 定时事件延迟或丢失造成的漏更新，也避免重复消耗 Cloudflare 次数。
 - 一旦检测到有新片发布，机器人会自动更新数据并提交到你的 GitHub。
 - Cloudflare 会在 10 秒内自动检测到 GitHub 变动，完成新资源的自动上线发布！
 
