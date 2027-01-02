@@ -8,7 +8,7 @@
  */
 'use strict';
 
-const VERSION = 'ltx-shell-2027-01-02-v9';
+const VERSION = 'ltx-shell-2027-01-02-v10';
 const SHELL = '/';
 const ASSETS = ['/xd_plus.js?v=1', '/xd_plus.css?v=1'];
 const ASSET_RE = /^\/xd_plus\.(?:js|css)$/;

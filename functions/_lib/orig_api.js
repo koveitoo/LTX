@@ -1664,7 +1664,26 @@ function submissionHistoryView(record, catalog) {
     link_type: String(record.link_type || record.kind || parsed.kind || ''),
     size: Math.max(0, Number(record.size != null ? record.size : parsed.size) || 0),
     name: String(record.name || submissionLinkName(record.link, record.kind || parsed.kind) || ''),
+    ...(status === 'quarantined' ? { key: String(record.key || '') } : {}),
   };
+}
+
+function newSubmissionKey(id) {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+  return Number(id).toString(36) + '.' + hex;
+}
+
+function submissionIdFromKey(key) {
+  const s = String(key || '');
+  const dot = s.indexOf('.');
+  if (dot <= 0 || dot !== s.lastIndexOf('.')) return null;
+  const head = s.slice(0, dot);
+  const tail = s.slice(dot + 1);
+  if (!/^[0-9a-z]+$/.test(head) || !/^[0-9a-f]{32}$/.test(tail)) return null;
+  const id = parseInt(head, 36);
+  return Number.isSafeInteger(id) && id >= 0 ? id : null;
 }
 
 function submissionCatalogIndex(catalog) {
@@ -1953,7 +1972,7 @@ async function handleSubmissions(method, url, request, env, body) {
       own.push(rec);
     }
     const counts = { all: own.length, pending: 0, approved: 0, rejected: 0 };
-    const approvedStatuses = new Set(['approved', 'auto']);
+    const approvedStatuses = new Set(['approved', 'auto', 'quarantined']);
     const rejectedStatuses = new Set(['rejected', 'removed']);
     for (const rec of own) {
       const status = String(rec.status || 'pending');
@@ -1973,6 +1992,59 @@ async function handleSubmissions(method, url, request, env, body) {
       .sort((a, b) => b.created_at - a.created_at);
     const items = views.slice(offset, offset + limit);
     return { status: 200, data: { items, total: views.length, counts } };
+  }
+  if (url.pathname === '/api/submissions/withdraw') {
+    if (method !== 'POST') return { status: 405, data: { error: 'method not allowed' } };
+    const KV = env && env.LTX_KV;
+    if (!KV) return { status: 503, data: { error: '提交服务暂不可用', reason: 'storage' } };
+    const wb = body && typeof body === 'object' ? body : {};
+    const key = str(wb.key, 200).trim();
+    const client = str(wb.client, 128).trim() || 'anon';
+    const id = submissionIdFromKey(key);
+    if (id == null) return { status: 400, data: { error: '撤回凭证无效', reason: 'invalidKey' } };
+    let record = null;
+    try { record = await KV.get('submission:' + id, 'json'); } catch (_) {}
+    if (!record || typeof record !== 'object' || String(record.key || '') !== key) {
+      return { status: 404, data: { error: '提交记录不存在', reason: 'notFound' } };
+    }
+    if (record.status !== 'quarantined') {
+      return { status: 409, data: { error: '当前状态不可撤回', reason: 'invalidState', status: record.status } };
+    }
+    const authNow = await authUser(request, env);
+    const accountUid = authNow && authNow.user ? String(authNow.user.uid || '') : '';
+    const ownerUid = String(record.authorUid || '');
+    if (ownerUid) {
+      if (!accountUid || accountUid !== ownerUid) {
+        return { status: 403, data: { error: '无权撤回该提交', reason: 'forbidden' } };
+      }
+    } else if (client !== String(record.client || 'anon')) {
+      return { status: 403, data: { error: '无权撤回该提交', reason: 'forbidden' } };
+    }
+    const delta = {};
+    if (ownerUid && record.creditApplied === true && record.creditRefunded !== true) delta.score = -3;
+    if (ownerUid && record.approvedCounted === true) delta.counts = { approvedSubmissions: -1 };
+    let refunded = null;
+    if (Object.keys(delta).length) {
+      refunded = await adjustUserContribution(env, ownerUid, delta);
+      if (!refunded) return { status: 404, data: { error: '用户不存在', reason: 'notFound' } };
+    }
+    record.status = 'removed';
+    record.reviewed_at = new Date().toISOString();
+    record.withdrawn_at = record.reviewed_at;
+    if (delta.score) record.creditRefunded = true;
+    if (delta.counts) record.approvedCounted = false;
+    try {
+      await kvPut(KV, 'submission:' + id, JSON.stringify(record));
+    } catch (e) {
+      if (refunded && ownerUid) {
+        const undo = {};
+        if (delta.score) undo.score = -delta.score;
+        if (delta.counts) undo.counts = { approvedSubmissions: -delta.counts.approvedSubmissions };
+        try { await adjustUserContribution(env, ownerUid, undo); } catch (_) {}
+      }
+      throw e;
+    }
+    return { status: 200, data: { ok: true, status: 'removed' } };
   }
   if (!(url.pathname === '/api/submissions' && method === 'POST')) return null;
   const KV = env && env.LTX_KV;
@@ -2088,6 +2160,7 @@ async function handleSubmissions(method, url, request, env, body) {
       id,
       code: finalCode,
       codeKey: parsed.codeKey,
+      key: newSubmissionKey(id),
       link: parsed.link,
       kind: parsed.kind,
       fingerprint: parsed.fingerprint,
@@ -2493,7 +2566,7 @@ async function handleContributionAdmin(method, url, env, body) {
     const kind = str(b.kind || 'submission', 20);
     const action = str(b.action, 20);
     const id = String(b.id == null ? '' : b.id).trim();
-    const okActions = kind === 'submission' ? ['approve', 'reject'] : kind === 'feedback' ? ['accept', 'reject'] : [];
+    const okActions = kind === 'submission' ? ['approve', 'reject', 'quarantine'] : kind === 'feedback' ? ['accept', 'reject'] : [];
     if (!okActions.length) return { status: 400, data: { error: 'kind 无效', reason: 'invalidKind' } };
     if (!validId(id)) return { status: 400, data: { error: 'id 无效', reason: 'invalidId' } };
     if (okActions.indexOf(action) === -1) return { status: 400, data: { error: 'action 无效', reason: 'invalidAction' } };
@@ -2501,16 +2574,27 @@ async function handleContributionAdmin(method, url, env, body) {
     let record = null;
     try { record = await KV.get(key, 'json'); } catch (_) {}
     if (!record || typeof record !== 'object') return { status: 404, data: { error: '记录不存在', reason: 'notFound' } };
-    if (record.status !== 'pending') return { status: 409, data: { error: '记录已处理', reason: 'invalidState', status: record.status } };
+    let allowed = record.status === 'pending';
+    if (kind === 'submission') {
+      if (action === 'quarantine') allowed = ['pending', 'approved', 'auto'].includes(String(record.status || ''));
+      else if (action === 'approve' || action === 'reject') allowed = ['pending', 'quarantined'].includes(String(record.status || ''));
+    }
+    if (!allowed) return { status: 409, data: { error: '记录已处理', reason: 'invalidState', status: record.status } };
     const authorUid = String(record.authorUid || '');
     let delta = null;
     if (kind === 'submission') {
       if (action === 'approve' && authorUid) {
-        delta = record.creditApplied === true
-          ? { counts: { approvedSubmissions: 1 } }
-          : { score: 3, counts: { submissions: 1, approvedSubmissions: 1 } };
-      } else if (action === 'reject' && authorUid && record.creditApplied === true) {
-        delta = { score: -3 };
+        const needApprovedCount = record.approvedCounted !== true;
+        if (record.creditApplied === true) {
+          if (needApprovedCount) delta = { counts: { approvedSubmissions: 1 } };
+        } else {
+          delta = { score: 3, counts: { submissions: 1, approvedSubmissions: 1 } };
+        }
+      } else if (action === 'reject' && authorUid) {
+        const rd = {};
+        if (record.creditApplied === true && record.creditRefunded !== true) rd.score = -3;
+        if (record.approvedCounted === true) rd.counts = { approvedSubmissions: -1 };
+        if (Object.keys(rd).length) delta = rd;
       }
     } else if (action === 'accept' && authorUid && record.creditApplied === true) {
       delta = { counts: { acceptedFeedback: 1 } };
@@ -2532,12 +2616,19 @@ async function handleContributionAdmin(method, url, env, body) {
         throw e;
       }
     }
-    record.status = kind === 'submission'
-      ? (action === 'approve' ? 'approved' : 'rejected')
-      : (action === 'accept' ? 'accepted' : 'rejected');
-    record.reviewed_at = new Date().toISOString();
+    if (kind === 'submission' && action === 'quarantine') {
+      record.status = 'quarantined';
+      if (!record.key) record.key = newSubmissionKey(record.id != null ? record.id : id);
+    } else {
+      record.status = kind === 'submission'
+        ? (action === 'approve' ? 'approved' : 'rejected')
+        : (action === 'accept' ? 'accepted' : 'rejected');
+      record.reviewed_at = new Date().toISOString();
+    }
     if (action === 'reject' && authorUid && record.creditApplied === true) record.creditRefunded = true;
     if (kind === 'submission' && action === 'approve' && authorUid) record.creditApplied = true;
+    if (kind === 'submission' && action === 'approve') record.approvedCounted = true;
+    if (kind === 'submission' && action === 'reject' && authorUid && record.approvedCounted === true) record.approvedCounted = false;
     if (compensation && compensation.granted && compensation.granted.length) {
       record.monthlyBonusCompensated = compensation.granted.length;
       record.monthlyBonusCompensatedAt = new Date().toISOString();
