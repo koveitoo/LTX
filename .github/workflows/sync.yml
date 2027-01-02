@@ -127,7 +127,7 @@ jobs:
       - name: 检查是否有变更
         id: verify
         run: |
-          git add data/movies.json data/movies.json.gz data/chunks data/movies-manifest.json data/code-index.json data/catalog.json data/mirror-sources-state.json data/javdb-gap-cache.json data/javbus-gap-cache.json data/javtrailers-gap-cache.json data/javguru-gap-cache.json data/subtitle-checked.json data/nyaa-ltx-cache.json data/jb-cover-map.json data/cover-seeds.json rss.xml
+          git add data/movies.json.gz data/chunks data/movies-manifest.json data/code-index.json data/catalog.json data/mirror-sources-state.json data/javdb-gap-cache.json data/javbus-gap-cache.json data/javtrailers-gap-cache.json data/javguru-gap-cache.json data/subtitle-checked.json data/nyaa-ltx-cache.json data/jb-cover-map.json data/cover-seeds.json rss.xml
           if git diff --cached --quiet; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "没有需要更新的 LTX 数据"

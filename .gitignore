@@ -13,5 +13,9 @@ dist/
 __pycache__/
 *.pyc
 
+# 全量源数据仅保留 movies.json.gz；movies.json 由同步工作流在开始时展开，
+# 不入库、不部署，避免超过 Cloudflare Pages 单文件 25 MiB 限制。
+data/movies.json
+
 # 本地版：图片缓存（可能几个 GB，只留在这台电脑，不进 Git）
 local/cache/
