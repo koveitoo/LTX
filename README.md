@@ -76,6 +76,7 @@
 - **演员占位清理与未知演员桶**：同步与构建阶段统一过滤 `N/A`、`A`、`N` 等占位演员名（`scripts/actor_utils.py`）；`scripts/clean_actors.py` 在工作流中清理历史数据。清洗后无有效演员的作品不伪造演员列表，而是归入 `（未知女优）` 桶并排在 `actorTotals` / `actors` 末尾；该桶参与 `actor` 筛选与 `actorCounts`，`items[].actors` 保持为空。`t98` 筛选按原站口径只看 ED2K 资源名（主 `linkName` 与 `resources[].name`，含 pending 资源），不看链接 URL 中的 `98T@` 前缀。
 - **有链标记（hasLink）**：有任意真实下载链接（`link` / `links` / `resources`）的条目必须带 `hasLink:true`，否则原版前端会在链接被清空后把卡片判为无链并隐藏复制按钮。镜像补链/新增、Nyaa 补链、liqman 新条目和公开构建均维护该字段；`scripts/normalize_link_flags.py` 在工作流中统一校正历史数据，`audit_catalog.py` 对缺标记的已链条目直接失败。
 - **多资源投影（resources）**：原版前端通过 `item.resources` 提供同作品多文件选择，领取时必须按 `resourceId` 精确命中。`scripts/normalize_resources.py` 在工作流中把 `links` 里尚未出现在 `resources` 中的真实文件补成带稳定 `res:` id、显示名、类型、大小与时间的资源条目；已有资源保持不动，并按链接指纹去重（同一文件的别名不算多资源）。当 `links` 中某个文件与顶层 `linkName` 一致、但旧主链仍是另一个文件时，该命名文件提升为主资源，顶层 `linkId`/`linkType`/`size` 保持一致；`linkId` 缺失时生成稳定 id。`audit_catalog.py` 会拒绝主链或额外链接缺少对应资源元数据的条目。
+- **顶层主链元数据（linkId/linkName）**：归一化阶段同时补齐缺失的顶层 `linkId`/`linkName`：优先取与主链指纹一致的 `resources[].id`，否则为已排序的主链生成全局唯一的稳定 `res:` id；`linkName` 取 ed2k 文件名或 magnet `dn`（无 `dn` 的裸磁力保持为空）。已有非空值不覆盖；`audit_catalog.py` 拒绝已链条目缺 `linkId` 或可在链接中解析出名称却缺 `linkName` 的数据。
 
 原自建前端仍保留为翻译/备用页：`/v2`（即 `v2.html`）保留 Google 翻译按钮；原 `/playlist` 的旧版页面位于 `/v2playlist`。中文标题（`title_zh`）同时由原版前端按语言设置自动展示。
 

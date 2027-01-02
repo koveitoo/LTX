@@ -28,6 +28,7 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from build_catalog import load_extra_genres
 from actor_utils import valid_actor_name
+from resource_utils import _link_name
 
 
 def norm_code(code: object) -> str:
@@ -143,6 +144,11 @@ def main() -> int:
                         fail("extra_link_not_in_resources", code, "links[] entry missing from resources metadata")
             elif extra_link_fps:
                 fail("multi_links_without_resources", code, "multiple distinct links have no resources metadata")
+            if not str(it.get("linkId") or "").strip():
+                fail("missing_primary_link_id", code, "linked item has no top-level linkId")
+            expected_name = _link_name(it.get("link"))
+            if expected_name and not str(it.get("linkName") or "").strip():
+                fail("missing_primary_link_name", code, "linked item has no top-level linkName")
 
         cover = str(it.get("cover") or "")
         if cover and PLACEHOLDER.search(cover):

@@ -31,9 +31,20 @@ def main() -> int:
     if not isinstance(items, list):
         raise SystemExit("movies data has no items array")
 
+    used_ids: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        rid = str(item.get("linkId") or "").strip()
+        if rid:
+            used_ids.add(rid)
+        for res in item.get("resources") or []:
+            if isinstance(res, dict) and str(res.get("id") or "").strip():
+                used_ids.add(str(res["id"]).strip())
+
     totals = {"items_changed": 0, "resources_added": 0, "promoted_primary": 0}
     for item in items:
-        res = normalize_item_resources(item)
+        res = normalize_item_resources(item, used_ids)
         for key in totals:
             totals[key] += res[key]
 

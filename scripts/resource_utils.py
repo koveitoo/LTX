@@ -106,11 +106,48 @@ def _make_resource(
     return out
 
 
-def normalize_item_resources(item: dict[str, Any]) -> dict[str, int]:
-    """Fill item.resources from item.links in place; return change counters."""
+def _sync_primary_fields(
+    item: dict[str, Any],
+    link: str,
+    resource: dict[str, Any] | None,
+    used_ids: set[str],
+) -> bool:
+    """Keep top-level linkId/linkName in sync with the primary link.
+
+    Existing non-empty values are never overwritten.
+    """
+    changed = False
+    if not str(item.get("linkId") or "").strip():
+        rid = ""
+        if isinstance(resource, dict):
+            rid = str(resource.get("id") or "").strip()
+            if not rid:
+                rid = _resource_id(link, used_ids)
+                resource["id"] = rid
+        else:
+            rid = _resource_id(link, used_ids)
+        item["linkId"] = rid
+        changed = True
+    if not str(item.get("linkName") or "").strip():
+        name = _link_name(link)
+        if name:
+            item["linkName"] = name
+            changed = True
+    return changed
+
+
+def normalize_item_resources(
+    item: dict[str, Any],
+    used_ids: set[str] | None = None,
+) -> dict[str, int]:
+    """Fill item.resources and primary link metadata in place."""
     result = {"items_changed": 0, "resources_added": 0, "promoted_primary": 0}
     if not isinstance(item, dict):
         return result
+    ids = used_ids if used_ids is not None else set()
+    old_link_id = str(item.get("linkId") or "").strip()
+    if old_link_id:
+        ids.add(old_link_id)
 
     raw_links = item.get("links") if isinstance(item.get("links"), list) else []
     links: list[str] = []
@@ -130,13 +167,12 @@ def normalize_item_resources(item: dict[str, Any]) -> dict[str, int]:
     if isinstance(existing, list) and existing:
         resources = existing
         resource_fps: set[tuple[str, str, str]] = set()
-        used_ids: set[str] = set()
         for res in resources:
             if not isinstance(res, dict):
                 continue
             rid = str(res.get("id") or "").strip()
             if rid:
-                used_ids.add(rid)
+                ids.add(rid)
             fp = fingerprint(res.get("link"))
             if fp[0]:
                 resource_fps.add(fp)
@@ -145,7 +181,7 @@ def normalize_item_resources(item: dict[str, Any]) -> dict[str, int]:
             fp = fingerprint(link)
             if fp in resource_fps:
                 continue
-            rid = _resource_id(link, used_ids)
+            rid = _resource_id(link, ids)
             name = _link_name(link) or str(item.get("linkName") or item.get("code") or "").strip()
             pending = bool(item.get("linkPending")) and link == current_link
             resources.append(
@@ -153,7 +189,21 @@ def normalize_item_resources(item: dict[str, Any]) -> dict[str, int]:
             )
             resource_fps.add(fp)
             added += 1
-        if added:
+        primary_fp = fingerprint(current_link)
+        primary_res = next(
+            (
+                r
+                for r in resources
+                if isinstance(r, dict)
+                and primary_fp[0]
+                and fingerprint(r.get("link")) == primary_fp
+            ),
+            None,
+        )
+        meta_changed = False
+        if primary_res is not None:
+            meta_changed = _sync_primary_fields(item, current_link, primary_res, ids)
+        if added or meta_changed:
             item["resources"] = resources
             result["items_changed"] = 1
             result["resources_added"] = added
@@ -162,6 +212,9 @@ def normalize_item_resources(item: dict[str, Any]) -> dict[str, int]:
     # With zero or one link there is no resource picker; the primary link
     # already represents the whole item.
     if len(links) < 2:
+        primary = current_link if fingerprint(current_link)[0] else (links[0] if links else "")
+        if primary and _sync_primary_fields(item, primary, None, ids):
+            result["items_changed"] = 1
         return result
 
     primary = current_link if fingerprint(current_link)[0] and fingerprint(current_link) in seen_fps else links[0]
@@ -188,11 +241,8 @@ def normalize_item_resources(item: dict[str, Any]) -> dict[str, int]:
     primary_fp = fingerprint(primary)
     ordered = [primary] + [link for link in links if fingerprint(link) != primary_fp]
 
-    used_ids: set[str] = set()
-    old_id = str(item.get("linkId") or "").strip()
-    if old_id:
-        used_ids.add(old_id)
-    primary_id = old_id or _resource_id(primary, used_ids)
+    old_id = old_link_id
+    primary_id = old_id or _resource_id(primary, ids)
     primary_name = label or parsed_names.get(primary) or str(item.get("code") or "").strip()
     primary_size = _link_size(primary) or int(item.get("size") or 0)
     resources = [
@@ -206,7 +256,7 @@ def normalize_item_resources(item: dict[str, Any]) -> dict[str, int]:
         )
     ]
     for link in ordered[1:]:
-        rid = _resource_id(link, used_ids)
+        rid = _resource_id(link, ids)
         name = parsed_names.get(link) or str(item.get("code") or "").strip()
         resources.append(
             _make_resource(link, rid, name, _link_size(link), item.get("added_at"), False)
@@ -214,6 +264,7 @@ def normalize_item_resources(item: dict[str, Any]) -> dict[str, int]:
 
     item["resources"] = resources
     item["hasLink"] = True
+    _sync_primary_fields(item, primary, resources[0], ids)
     if promoted:
         item["link"] = primary
         item["linkType"] = link_type(primary)
@@ -223,4 +274,3 @@ def normalize_item_resources(item: dict[str, Any]) -> dict[str, int]:
     result["items_changed"] = 1
     result["resources_added"] = len(resources)
     return result
-
